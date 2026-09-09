@@ -9,7 +9,7 @@ export default function AuthScreen({ onLogin, loading, error }) {
     <div className="auth-screen">
       <div className="auth-box">
         <div className="auth-logo">KOM QOM</div>
-        <div className="auth-sub">Explore Strava segments on the map</div>
+        <div className="auth-sub">Deine gefahrenen Strava-Segmente, nach Schwierigkeit sortiert</div>
 
         {error && <div className="auth-error">{error}</div>}
 
@@ -32,8 +32,9 @@ export default function AuthScreen({ onLogin, loading, error }) {
         )}
 
         <p className="auth-hint">
-          We only request <code>read</code> access to explore public segments.
-          No write permissions needed.
+          Wir fragen Lesezugriff auf dein Profil und deine Aktivitäten an
+          (<code>read</code>, <code>profile:read_all</code>, <code>activity:read_all</code>) —
+          daraus ergeben sich deine gefahrenen Segmente. Keine Schreibrechte.
         </p>
       </div>
     </div>

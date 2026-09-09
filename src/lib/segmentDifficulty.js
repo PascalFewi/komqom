@@ -1,4 +1,6 @@
-import { BIKE_PROFILES } from './constants.js';
+import { bikePhysics } from './bikeProfiles.js';
+import { decodeProfile } from './segmentProfile.js';
+import { requiredPower, paramsFor } from './powerModel.js';
 
 // ============================================================================
 // KONSTANTEN
@@ -10,16 +12,14 @@ const PHYSICS = {
   eta: 0.98, // Antriebseffizienz [-]
 };  
 
-// 3-P CP Model für "Good" Level (Coggan)
+// 3-P CP Model für "Good" Level (Coggan) — der Referenz-Athlet.
+// Workstream C ersetzt diese Werte optional durch die eigenen des Athleten;
+// die Formel bleibt dieselbe.
 const CP_MODEL = {
   Pmax: 21.80,       // Peak Power [W/kg]
   CP: 4.77,          // Critical Power [W/kg]
   Wprime: 280,       // Anaerobe Kapazität [J/kg]
 };
-
-// Vorberechnet
-const APR = CP_MODEL.Pmax - CP_MODEL.CP;  // 17.03
-const W_APR = CP_MODEL.Wprime * APR;       // 4768.4
 
 // ============================================================================
 // DIFFICULTY CLASSES
@@ -73,13 +73,26 @@ function parseKomTime(timeStr) {
 }
 
 /**
- * Referenz-Power für eine gegebene Dauer (3-P CP Model)
+ * Vergleichs-Power für eine gegebene Dauer (3-P CP Model).
+ *
+ * Ohne `model` ist das der "Good"-Referenzathlet — der Score sagt dann "wie
+ * schwer ist dieser KOM für einen guten Fahrer". Mit dem eigenen Modell des
+ * Athleten sagt derselbe Score "wie schwer ist er für mich": 100 heißt genau
+ * an der eigenen Grenze.
+ *
  * @param {number} t - Dauer in Sekunden
- * @returns {number} - Referenz W/kg für "Good" Level
+ * @param {{cp:number, wPrime:number, pMax:number}} [model] - W/kg bzw. J/kg
+ * @returns {number} - W/kg
  */
-function referencePower(t) {
-  if (t <= 0) return CP_MODEL.Pmax;
-  return CP_MODEL.CP + W_APR / (CP_MODEL.Wprime + APR * t);
+function referencePower(t, model = null) {
+  const cp = model?.cp ?? CP_MODEL.CP;
+  const wPrime = model?.wPrime ?? CP_MODEL.Wprime;
+  const pMax = model?.pMax ?? CP_MODEL.Pmax;
+
+  const apr = pMax - cp;
+  if (t <= 0 || apr <= 0) return pMax;
+
+  return cp + (wPrime * apr) / (wPrime + apr * t);
 }
 
 /**
@@ -109,6 +122,47 @@ function calculateRequiredW(distance, elevation, timeSeconds, riderMass, profile
   return { P_total, P_totalWkg };
 }
 
+// ============================================================================
+// PROFIL-SIMULATION (Workstream B)
+// ============================================================================
+
+/**
+ * Simulierte Leistung wird zwischengespeichert.
+ *
+ * getSegmentDifficulty läuft beim Rendern für jedes sichtbare Segment. Eine
+ * Simulation kostet je nach Segmentlänge 0.3–2 ms, also pro Panning-Vorgang
+ * schnell 50 ms — einmal rechnen und merken.
+ *
+ * Der Key enthält alles, was das Ergebnis verändert: Segment, Rad-Profil,
+ * Untergrund, Fahrergewicht und die Zielzeit (die sich beim KOM-Refresh ändert).
+ */
+const powerCache = new Map();
+const POWER_CACHE_MAX = 4000;
+
+function cachedRequiredPower(key, komSeconds, profile, params) {
+  // Ohne Identität kein Cache — sonst würden zwei verschiedene Segmente mit
+  // gleichem Gewicht und gleicher Zeit denselben Eintrag teilen.
+  if (!key) return requiredPower(komSeconds, profile, params);
+
+  if (powerCache.has(key)) return powerCache.get(key);
+
+  const value = requiredPower(komSeconds, profile, params);
+
+  // Simple Kapazitätsgrenze: Map behält Einfügereihenfolge, also fliegt der
+  // älteste Eintrag zuerst raus.
+  if (powerCache.size >= POWER_CACHE_MAX) {
+    powerCache.delete(powerCache.keys().next().value);
+  }
+  powerCache.set(key, value);
+
+  return value;
+}
+
+/** Nur für Tests und für den Fall, dass sich das Modell ändert. */
+export function clearPowerCache() {
+  powerCache.clear();
+}
+
 /**
  * Ermittelt Difficulty Class basierend auf Score
  * @param {number} score - Difficulty Score
@@ -133,13 +187,38 @@ function getDifficultyClass(score) {
 
 const DEFAULT_PROFILE_PHYSICS = { CdA: 0.32, bikeMass: 8, Crr: 0.004 };
 
-export function calculateSegmentDifficulty({ distance, elevation, komTime, riderMass, profilePhysics = DEFAULT_PROFILE_PHYSICS }) {
+const UNKNOWN_CLASS = { class: 'unknown', label: '—', color: '#9ca3af' };
+const IMPLAUSIBLE_CLASS = { class: 'suspicious', label: 'hmmmm', color: '#6b7280' };
+
+/**
+ * @param {object} args
+ * @param {string} [args.profileJson]  resampled elevation profile, if we have one.
+ *   When present the required power is simulated along the profile instead of
+ *   derived from the average grade — see powerModel.js for why that matters.
+ * @param {string} [args.cacheKey]     identity of the segment + bike setup, for memoisation
+ * @param {object} [args.model]        athlete's own CP model (W/kg, J/kg);
+ *   omitted means compare against the fixed "Good" reference athlete
+ * @returns {{ komPower, komPowerWKg, difficultyScore, difficultyClass, isValid,
+ *             method: 'profile'|'average-grade', note: string|null }}
+ */
+export function calculateSegmentDifficulty({
+  distance,
+  elevation,
+  komTime,
+  riderMass,
+  profilePhysics = DEFAULT_PROFILE_PHYSICS,
+  profileJson = null,
+  cacheKey = null,
+  model = null,
+}) {
   const defaultResult = {
     komPower: null,
     komPowerWKg: null,
     difficultyScore: null,
-    difficultyClass: { class: 'unknown', label: '—', color: '#9ca3af' },
+    difficultyClass: UNKNOWN_CLASS,
     isValid: false,
+    method: 'average-grade',
+    note: null,
   };
 
   if (!distance || distance <= 0 || elevation == null || !riderMass || riderMass <= 0 || !komTime) {
@@ -149,33 +228,76 @@ export function calculateSegmentDifficulty({ distance, elevation, komTime, rider
   const komSeconds = parseKomTime(komTime);
   if (!komSeconds || komSeconds <= 0) return defaultResult;
 
-  const powerResult = calculateRequiredW(distance, elevation, komSeconds, riderMass, profilePhysics);
-  const komPower = powerResult.P_total;
-  const komPowerWKg = powerResult.P_totalWkg;
-  const refPower = referencePower(komSeconds);
-  const difficultyScore = (komPowerWKg / refPower) * 100;
-  const difficultyClass = getDifficultyClass(difficultyScore);
+  const refPower = referencePower(komSeconds, model);
+  const score = (wkg) => {
+    const difficultyScore = (wkg / refPower) * 100;
+    return {
+      komPower: wkg * riderMass,
+      komPowerWKg: wkg,
+      difficultyScore,
+      difficultyClass: getDifficultyClass(difficultyScore),
+      isValid: true,
+    };
+  };
 
-  return { komPower, komPowerWKg, difficultyScore, difficultyClass, isValid: true };
+  // ── Preferred: simulate along the elevation profile ────────────────
+  const profile = profileJson ? decodeProfile(profileJson) : null;
+
+  if (profile) {
+    const params = paramsFor({
+      riderMass,
+      bikeMass: profilePhysics.bikeMass,
+      cda: profilePhysics.CdA,
+      crr: profilePhysics.Crr,
+    });
+
+    const key = cacheKey ? `${cacheKey}|${riderMass}|${komSeconds}` : null;
+    const watts = cachedRequiredPower(key, komSeconds, profile, params);
+
+    // null = no plausible constant power reproduces this time. Usually a car,
+    // a GPS glitch, or a KOM set on a differently-shaped version of the
+    // segment. Flag it rather than publishing a fabricated score.
+    if (watts === null) {
+      return {
+        ...defaultResult,
+        difficultyClass: IMPLAUSIBLE_CLASS,
+        method: 'profile',
+        note: 'implausible',
+      };
+    }
+
+    return { ...score(watts / riderMass), method: 'profile', note: null };
+  }
+
+  // ── Fallback: the closed form at average grade ─────────────────────
+  const { P_totalWkg } = calculateRequiredW(distance, elevation, komSeconds, riderMass, profilePhysics);
+
+  return { ...score(P_totalWkg), method: 'average-grade', note: null };
 }
 
-export function getSegmentDifficulty(segment, riderMass, genderType = 'king', bikeProfile = 'road') {
+export function getSegmentDifficulty(segment, riderMass, genderType = 'king', bikeProfile = 'road', model = null) {
   const { data, details, surface } = segment;
 
   const distance = details?.distance || data?.distance;
   const elevation = data?.elev_difference ?? details?.total_elevation_gain ?? 0;
   const komTime = genderType === 'queen' ? details?.qom_time : details?.kom_time;
 
-  const profile = BIKE_PROFILES[bikeProfile] || BIKE_PROFILES.road;
-  const isPaved = surface !== 'unpaved';
-  const Crr = isPaved ? profile.Crr.paved : profile.Crr.unpaved;
-  const profilePhysics = { CdA: profile.CdA, bikeMass: profile.bikeMass, Crr };
+  const profilePhysics = bikePhysics(bikeProfile, surface);
 
-  return calculateSegmentDifficulty({ distance, elevation, komTime, riderMass, profilePhysics });
+  return calculateSegmentDifficulty({
+    distance,
+    elevation,
+    komTime,
+    riderMass,
+    profilePhysics,
+    profileJson: details?.profile_json,
+    cacheKey: `${details?.id ?? data?.id}|${bikeProfile}|${surface}`,
+    model,
+  });
 }
 
 // ============================================================================
 // ADDITIONAL EXPORTS
 // ============================================================================
 
-export { parseKomTime, referencePower, getDifficultyClass, DIFFICULTY_CLASSES };
+export { parseKomTime, referencePower, getDifficultyClass, DIFFICULTY_CLASSES, CP_MODEL };

@@ -1,20 +1,29 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useAuth } from './hooks/useAuth.js';
 import { useSegments } from './hooks/useSegments.js';
+import { useSync } from './hooks/useSync.js';
+import { useAthleteModel } from './hooks/useAthleteModel.js';
+import { useRankedSegments } from './hooks/useRankedSegments.js';
 import AuthScreen from './components/AuthScreen.jsx';
 import TopBar from './components/TopBar.jsx';
 import MapView from './components/MapView.jsx';
 import SegmentPanel from './components/SegmentPanel.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import StatusBar from './components/StatusBar.jsx';
-import { getAthlete } from './lib/strava.js';
-import { LS_GENDER_TYPE, LS_RIDER_MASS, LS_BIKE_PROFILE } from './lib/constants.js';
+import {
+  LS_GENDER_TYPE, LS_RIDER_MASS, LS_BIKE_PROFILE, LS_MODEL_MODE, LS_SORT_MODE,
+} from './lib/constants.js';
 
 const DEFAULT_MASS = 75;
 
 export default function App() {
   const { getValidToken, loading: authLoading, error: authError, login, logout, isAuthenticated } = useAuth();
-  const { segments, activeId, setActiveId, loading, error, loadForBounds, refreshDetail } = useSegments(getValidToken);
+  const { segments, activeId, setActiveId, loading, error, load, refreshDetail } = useSegments(getValidToken);
+
+  // Reload the segment list whenever the sync has fetched new segment details,
+  // so the map fills in during a long first sync instead of only at the end.
+  const sync = useSync(getValidToken, { onSegmentsChanged: load });
+  const athleteModel = useAthleteModel(getValidToken);
 
   const [genderType, setGenderType] = useState(
     () => localStorage.getItem(LS_GENDER_TYPE) || 'king'
@@ -25,16 +34,22 @@ export default function App() {
   const [riderMass, setRiderMass] = useState(
     () => parseFloat(localStorage.getItem(LS_RIDER_MASS)) || DEFAULT_MASS
   );
+  const [modelMode, setModelMode] = useState(
+    () => localStorage.getItem(LS_MODEL_MODE) || 'reference'
+  );
+  const [sortMode, setSortMode] = useState(
+    () => localStorage.getItem(LS_SORT_MODE) || 'beatability'
+  );
+  const [range, setRange] = useState(null);
   const [stravaWeight, setStravaWeight] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [mapBounds, setMapBounds] = useState(null);
-  const [pendingSearch, setPendingSearch] = useState(false);
-  const hasSearchedOnce = useRef(false);
-  const [zoomTooLow, setZoomTooLow] = useState(false);
   const [displayError, setDisplayError] = useState(null);
   const [panelOffset, setPanelOffset] = useState(0);
+  const bootstrapped = useRef(false);
+  const segmentCountRef = useRef(0);
 
-  // Auto-dismiss API errors after 5 s; zoom hint persists until resolved
+  // Auto-dismiss API errors after 5 s
   useEffect(() => {
     if (!error) { setDisplayError(null); return; }
     setDisplayError(error);
@@ -44,52 +59,109 @@ export default function App() {
 
   const statusMessage = displayError
     ? { type: 'error', text: displayError }
-    : zoomTooLow
-    ? { type: 'info', text: 'Zoom in closer to load segments' }
+    : sync.status === 'error' || sync.status === 'paused'
+    ? { type: 'error', text: sync.message }
+    : sync.status === 'waiting'
+    ? { type: 'info', text: sync.message }
     : null;
 
-  // On first auth: fetch athlete weight, auto-show settings if mass not yet stored
+  // `sync` is a fresh object every render, so the bootstrap below reads its
+  // functions through a ref instead of listing them as effect dependencies —
+  // otherwise the effect would tear down and restart on every render.
+  const bootRef = useRef(null);
+  bootRef.current = { load, refreshStatus: sync.refreshStatus, startSync: sync.start };
+
+  /**
+   * Building the model needs the segments: without a power meter it is fitted
+   * from the athlete's own climbs, which means their elevation profiles.
+   */
+  const loadModel = useCallback((options = {}) => athleteModel.load({
+    riderMass,
+    bikeProfile,
+    segments,
+    ...options,
+  }), [athleteModel.load, riderMass, bikeProfile, segments]);
+
+  // Comparing against the athlete's own curve only makes sense once one exists.
+  const activeModel = modelMode === 'me' && athleteModel.isReady ? athleteModel.model : null;
+
+  const { ranked, visibleIds, metricBounds } = useRankedSegments(segments, {
+    riderMass,
+    genderType,
+    bikeProfile,
+    model: activeModel,
+    sortMode,
+    range,
+    mapBounds,
+  });
+
+  const handleSortModeChange = useCallback((mode) => {
+    setSortMode(mode);
+    localStorage.setItem(LS_SORT_MODE, mode);
+    // The two metrics live on different scales, so a range carried across would
+    // filter out everything.
+    setRange(null);
+  }, []);
+
+  const handleModelModeChange = useCallback((mode) => {
+    setModelMode(mode);
+    localStorage.setItem(LS_MODEL_MODE, mode);
+    if (mode === 'me' && athleteModel.status === 'idle') loadModel();
+  }, [athleteModel.status, loadModel]);
+
+  // Restore a previously chosen personal model on startup.
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (modelMode === 'me' && athleteModel.status === 'idle' && segmentCountRef.current > 0) {
+      loadModel();
+    }
+  }, [modelMode, athleteModel.status, loadModel]);
 
-    getValidToken().then((token) => {
-      if (!token) return;
-      getAthlete(token)
-        .then((athlete) => {
-          if (athlete.weight) {
-            setStravaWeight(athlete.weight);
-            if (!localStorage.getItem(LS_RIDER_MASS)) {
-              setRiderMass(athlete.weight);
-              setShowSettings(true);
-            }
-          } else if (!localStorage.getItem(LS_RIDER_MASS)) {
-            setShowSettings(true);
-          }
-        })
-        .catch(() => {
-          if (!localStorage.getItem(LS_RIDER_MASS)) setShowSettings(true);
-        });
-    });
-  }, [isAuthenticated]);
+  /**
+   * First render after login:
+   *   1. show whatever is already cached, so the map is never empty for long
+   *   2. read the athlete profile (weight, sex, sync progress)
+   *   3. start a sync if there is anything new to fetch
+   */
+  useEffect(() => {
+    if (!isAuthenticated || bootstrapped.current) return;
+    bootstrapped.current = true;
 
-  const handleBoundsChange = useCallback(
-    (bounds) => {
-      setMapBounds(bounds);
-      if (!hasSearchedOnce.current) {
-        hasSearchedOnce.current = true;
-        loadForBounds(bounds);
-      } else {
-        setPendingSearch(true);
+    (async () => {
+      const { load: loadSegments, refreshStatus, startSync } = bootRef.current;
+
+      await loadSegments();
+      const profile = await refreshStatus();
+      if (!profile) return;
+
+      const { athlete, counts, neverSynced } = profile;
+
+      if (athlete?.weight) {
+        setStravaWeight(athlete.weight);
+        if (!localStorage.getItem(LS_RIDER_MASS)) {
+          setRiderMass(athlete.weight);
+          setShowSettings(true);
+        }
+      } else if (!localStorage.getItem(LS_RIDER_MASS)) {
+        setShowSettings(true);
       }
-    },
-    [loadForBounds]
-  );
 
-  const handleSearchHere = useCallback(() => {
-    if (!mapBounds) return;
-    setPendingSearch(false);
-    loadForBounds(mapBounds);
-  }, [mapBounds, loadForBounds]);
+      // Strava's sex field picks the leaderboard we compare against, unless the
+      // athlete has already chosen one by hand.
+      if (athlete?.sex && !localStorage.getItem(LS_GENDER_TYPE)) {
+        setGenderType(athlete.sex === 'F' ? 'queen' : 'king');
+      }
+
+      // Any queue with work in it is a reason to resume — a sync interrupted
+      // during the profile or stream phase is just as unfinished as one that
+      // stopped while reading activities.
+      const pending = (counts?.efforts_pending ?? 0)
+        + (counts?.segments_pending ?? 0)
+        + (counts?.profiles_pending ?? 0)
+        + (counts?.streams_pending ?? 0);
+
+      if (neverSynced || pending > 0) startSync();
+    })();
+  }, [isAuthenticated]);
 
   const handleGenderChange = useCallback((gender) => {
     setGenderType(gender);
@@ -112,49 +184,44 @@ export default function App() {
   }
 
   const segmentCount = Object.keys(segments).length;
+  segmentCountRef.current = segmentCount;
 
   return (
     <div className="app-screen">
       <TopBar
         segmentCount={segmentCount}
         onSettingsOpen={() => setShowSettings(true)}
+        sync={sync}
+        modelMode={modelMode}
+        onModelModeChange={handleModelModeChange}
+        modelAvailable={athleteModel.isReady}
       />
 
       <StatusBar message={statusMessage} />
 
       <div className="main-content">
-        {pendingSearch && !loading && !zoomTooLow && !displayError && (
-          <button className="search-here-btn" onClick={handleSearchHere}>
-            In diesem Bereich suchen
-          </button>
-        )}
-        {loading && hasSearchedOnce.current && (
-          <div className="search-here-btn search-here-loading">
-            <span className="loading-spinner" /> Segmente laden…
-          </div>
-        )}
-
         <MapView
           segments={segments}
           activeId={activeId}
-          onBoundsChange={handleBoundsChange}
+          onBoundsChange={setMapBounds}
           onSegmentClick={setActiveId}
-          bikeProfile={bikeProfile}
-          onZoomChange={setZoomTooLow}
+          visibleIds={visibleIds}
           panelOffset={panelOffset}
         />
 
         <SegmentPanel
-          segments={segments}
+          ranked={ranked}
           activeId={activeId}
           onSelect={setActiveId}
-          loading={loading}
-          mapBounds={mapBounds}
+          loading={loading || (sync.isSyncing && segmentCount === 0)}
           genderType={genderType}
-          riderMass={riderMass}
-          bikeProfile={bikeProfile}
           onRefreshSegment={refreshDetail}
           onHeightChange={setPanelOffset}
+          sortMode={sortMode}
+          onSortModeChange={handleSortModeChange}
+          range={range}
+          onRangeChange={setRange}
+          metricBounds={metricBounds}
         />
       </div>
 
@@ -169,6 +236,11 @@ export default function App() {
           bikeProfile={bikeProfile}
           onBikeProfileChange={handleBikeProfileChange}
           onLogout={logout}
+          sync={sync}
+          athleteModel={athleteModel}
+          modelMode={modelMode}
+          onModelModeChange={handleModelModeChange}
+          onRefitModel={() => loadModel({ refit: true })}
         />
       )}
     </div>

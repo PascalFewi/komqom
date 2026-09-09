@@ -1,29 +1,64 @@
 /**
- * Segment Scout — Cloudflare Worker
+ * KOM QOM — Cloudflare Worker
+ *
+ * OAuth exchange + the athlete's segment data. Since 2026-09-01 Strava limits
+ * GET /segments/explore to Extended Access apps, so segments are no longer
+ * discovered by map area — they are discovered by walking the athlete's own
+ * activities. That bulk work lives here rather than in the browser, because it
+ * needs a rate-limit budget and a cache that survives a page reload.
  *
  * Endpoints:
- *   GET  /api/segments/:id          Cache-first detail lookup
- *   POST /api/segments/:id/refresh  Force re-fetch from Strava
+ *   POST /exchange                   OAuth code → tokens
+ *   POST /refresh-token              refresh token → tokens
+ *   GET  /api/athlete                stored profile + sync progress
+ *   POST /api/sync/start             list activities (one page batch per call)
+ *   POST /api/sync/step              drain the efforts / detail / profile queues
+ *   GET  /api/model                  fitted model + the athlete's MMP curve
+ *   PUT  /api/model                  store a model fitted on the client
+ *   GET  /api/efforts                efforts usable as power estimates
+ *   GET  /api/segments               every segment this athlete has ridden
+ *   GET  /api/segments/:id           cache-first detail lookup
+ *   POST /api/segments/:id/refresh   force re-fetch (KOMs change; geometry doesn't)
  *
  * Auth:
- *   User's Strava token must be passed as Authorization: Bearer <token>
- *   It is forwarded to Strava on cache miss — never stored.
+ *   The athlete's Strava token is passed as Authorization: Bearer <token> and
+ *   forwarded to Strava. Only a SHA-256 hash of it is stored, as the key of the
+ *   token → athlete_id lookup that saves a /athlete call on every sync step.
  *
  * Environment (wrangler.toml + secrets):
- *   DB                  D1 database binding
- *   STRAVA_CLIENT_ID    For OAuth exchange
- *   STRAVA_CLIENT_SECRET
- *
- * Config:
- *   CACHE_TTL_DAYS      90   — re-fetch from Strava if older than this
- *   REFRESH_MIN_AGE_DAYS 7   — minimum age before user can force refresh
+ *   DB, STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET
  */
+
+import { StravaError, stravaFetch, createBudget, isScopeError, STRAVA_OAUTH_BASE } from './lib/strava.js';
+import {
+  getCachedAthleteId, cacheAthleteId, pruneTokenCache,
+  getAthlete, upsertAthlete, getSegment, upsertSegmentDetail, upsertAthleteSegment,
+  listAthleteSegments, syncCounts,
+  listActivityMmp, listEstimationEfforts, saveAthleteModel,
+} from './lib/db.js';
+import {
+  listActivities, fetchEffortsBatch, fetchSegmentDetailsBatch,
+  fetchSegmentProfilesBatch, fetchActivityStreamsBatch, normalizeSegmentDetail,
+} from './lib/sync.js';
+import { mergeMmpCurves } from '../src/lib/mmp.js';
 
 // ─── Config ────────────────────────────────────────────────────────────────
 
-const CACHE_TTL_DAYS       = 90;
-const REFRESH_MIN_AGE_DAYS = 7;
-const STRAVA_API           = 'https://www.strava.com/api/v3';
+const CACHE_TTL_DAYS       = 90;   // re-fetch a segment detail older than this
+const REFRESH_MIN_AGE_DAYS = 7;    // minimum age before a manual refresh is allowed
+
+// Per-request work limits. Both are bounded by Cloudflare's subrequest budget
+// and by how long a user is willing to wait for one step to answer.
+const LIST_PAGES_PER_CALL   = 5;   // × 200 activities
+const EFFORTS_PER_STEP      = 20;  // 1 Strava request each
+const SEGMENTS_PER_STEP     = 20;  // 1 Strava request each
+const PROFILES_PER_STEP     = 20;  // 1 Strava request each (elevation streams)
+const STREAMS_PER_STEP      = 12;  // 1 Strava request each; responses are large
+
+// How far back the power model looks. Critical power moves with fitness, so a
+// personal best from three years ago says nothing about today's form.
+const MODEL_WINDOW_DAYS     = 90;
+const RATE_LIMIT_RESERVE    = 10;  // requests left untouched for interactive use
 
 // ─── Router ────────────────────────────────────────────────────────────────
 
@@ -41,17 +76,42 @@ export default {
         return await handleRefreshToken(request, env);
       }
 
-      // ── Segment endpoints ──────────────────────────────────────────────
-      if (parts[0] === 'api' && parts[1] === 'segments' && parts[2]) {
+      if (parts[0] !== 'api') return json({ error: 'Not found' }, 404);
+
+      // ── Athlete ────────────────────────────────────────────────────────
+      if (parts[1] === 'athlete' && request.method === 'GET') {
+        return await handleAthlete(request, env);
+      }
+
+      // ── Sync ───────────────────────────────────────────────────────────
+      if (parts[1] === 'sync' && request.method === 'POST') {
+        if (parts[2] === 'start') return await handleSyncStart(request, env);
+        if (parts[2] === 'step')  return await handleSyncStep(request, env);
+      }
+
+      // ── Power model ────────────────────────────────────────────────────
+      if (parts[1] === 'model' && !parts[2]) {
+        if (request.method === 'GET') return await handleGetModel(request, env);
+        if (request.method === 'PUT') return await handlePutModel(request, env);
+      }
+
+      if (parts[1] === 'efforts' && !parts[2] && request.method === 'GET') {
+        return await handleEfforts(request, env, url);
+      }
+
+      // ── Segments ───────────────────────────────────────────────────────
+      if (parts[1] === 'segments') {
+        // GET /api/segments — the athlete's ridden segments
+        if (!parts[2] && request.method === 'GET') {
+          return await handleSegmentList(request, env);
+        }
+
         const segmentId = parseInt(parts[2], 10);
         if (isNaN(segmentId)) return json({ error: 'Invalid segment ID' }, 400);
 
-        // POST /api/segments/:id/refresh
         if (parts[3] === 'refresh' && request.method === 'POST') {
           return await handleRefresh(request, env, segmentId);
         }
-
-        // GET /api/segments/:id
         if (request.method === 'GET') {
           return await handleSegment(request, env, segmentId);
         }
@@ -59,57 +119,286 @@ export default {
 
       return json({ error: 'Not found' }, 404);
     } catch (err) {
-      console.error('Worker error:', err);
-      return json({ error: 'Internal server error' }, 500);
+      return errorResponse(err);
     }
   },
 };
+
+// ─── Caller identity ───────────────────────────────────────────────────────
+
+/**
+ * Resolve the caller's athlete id from their bearer token.
+ *
+ * The token → athlete mapping is cached by hash so a 20-activity sync step
+ * spends 20 Strava requests, not 21. A cache miss costs one /athlete call,
+ * which also refreshes the stored weight/FTP/sex.
+ */
+async function requireAthlete(request, env, { budget = null } = {}) {
+  const token = getBearerToken(request);
+  if (!token) throw new ApiError(401, 'Authorization required');
+
+  const cached = await getCachedAthleteId(env.DB, token);
+  if (cached) return { token, athleteId: cached };
+
+  const athlete = await stravaFetch('/athlete', token, { budget });
+  await upsertAthlete(env.DB, athlete);
+  await cacheAthleteId(env.DB, token, athlete.id);
+  await pruneTokenCache(env.DB);
+
+  return { token, athleteId: athlete.id, athlete };
+}
+
+// ─── GET /api/athlete ──────────────────────────────────────────────────────
+
+async function handleAthlete(request, env) {
+  const { athleteId } = await requireAthlete(request, env);
+  const [athlete, counts] = await Promise.all([
+    getAthlete(env.DB, athleteId),
+    syncCounts(env.DB, athleteId, windowStart(MODEL_WINDOW_DAYS)),
+  ]);
+
+  return json({
+    athlete: athlete || { id: athleteId },
+    counts,
+    neverSynced: !athlete?.last_activity_sync,
+  });
+}
+
+// ─── POST /api/sync/start ──────────────────────────────────────────────────
+
+/**
+ * Phase 1: list the athlete's activities.
+ *
+ * Paged rather than exhaustive so one call can't blow the subrequest limit on a
+ * ten-year history: the client repeats with the returned `nextPage` until `done`.
+ */
+async function handleSyncStart(request, env) {
+  const body = await readJson(request);
+  // +2: identifying the athlete and refreshing the profile are not pages.
+  const budget = createBudget({ maxCalls: LIST_PAGES_PER_CALL + 2, reserve: RATE_LIMIT_RESERVE });
+  const { token, athleteId, athlete } = await requireAthlete(request, env, { budget });
+  const page = Math.max(1, parseInt(body.page, 10) || 1);
+
+  // Refresh the profile once per sync — weight and FTP feed the power model, and
+  // sex decides KOM vs QOM. requireAthlete already fetched it if the token was
+  // new, so only pay for it again on a warm cache, and only on the first page.
+  if (page === 1 && !athlete) {
+    await upsertAthlete(env.DB, await stravaFetch('/athlete', token, { budget }));
+  }
+
+  const stored = await getAthlete(env.DB, athleteId);
+  // A resumed pass must not move the cursor forward mid-flight.
+  const after = page === 1 ? (stored?.last_activity_sync ?? 0) : (parseInt(body.after, 10) || 0);
+
+  const result = await listActivities({
+    db: env.DB, token, athleteId, after, page,
+    maxPages: LIST_PAGES_PER_CALL, budget,
+  });
+
+  return json({
+    phase: 'list',
+    ...result,
+    after,
+    athlete: await getAthlete(env.DB, athleteId),
+    counts: await syncCounts(env.DB, athleteId, windowStart(MODEL_WINDOW_DAYS)),
+    ...mergeRateLimit(result, budget),
+  });
+}
+
+// ─── POST /api/sync/step ───────────────────────────────────────────────────
+
+/**
+ * Phases 2 to 4: efforts for queued activities, then details for the segments
+ * those efforts revealed, then their elevation profiles. One endpoint for all
+ * of them so the client stays a single "call until done" loop.
+ *
+ * Strictly ordered: a segment has no detail until its effort is known, and no
+ * profile until it has detail. Each phase only starts once the one before it
+ * has drained, which also means a rate limit always stops the cheapest useful
+ * work last.
+ */
+async function handleSyncStep(request, env) {
+  const body = await readJson(request);
+  const limit = clamp(parseInt(body.limit, 10) || EFFORTS_PER_STEP, 1, 40);
+  const budget = createBudget({ maxCalls: limit + 1, reserve: RATE_LIMIT_RESERVE });
+  const { token, athleteId } = await requireAthlete(request, env, { budget });
+
+  let phase = 'efforts';
+  let result = await fetchEffortsBatch({ db: env.DB, token, athleteId, limit, budget });
+
+  // An empty queue moves us to the next phase — but not if a rate limit is what
+  // stopped us, since the next phase would just burn the request we don't have.
+  const exhausted = (r) => r.processed === 0 && !r.rateLimited;
+
+  if (exhausted(result)) {
+    phase = 'segments';
+    result = await fetchSegmentDetailsBatch({
+      db: env.DB, token, athleteId,
+      limit: Math.min(limit, SEGMENTS_PER_STEP), budget,
+    });
+
+    // Phase 3 also "does work" by parking segments Strava won't serve.
+    if (exhausted(result) && !result.unavailable) {
+      phase = 'profiles';
+      result = await fetchSegmentProfilesBatch({
+        db: env.DB, token, athleteId,
+        limit: Math.min(limit, PROFILES_PER_STEP), budget,
+      });
+
+      // Same again: a rejected profile is progress, not an empty queue.
+      if (exhausted(result) && !result.unavailable && !result.rejected) {
+        phase = 'streams';
+        result = await fetchActivityStreamsBatch({
+          db: env.DB, token, athleteId,
+          since: windowStart(MODEL_WINDOW_DAYS),
+          limit: Math.min(limit, STREAMS_PER_STEP), budget,
+        });
+      }
+    }
+  }
+
+  const counts = await syncCounts(env.DB, athleteId, windowStart(MODEL_WINDOW_DAYS));
+  const remaining = counts.efforts_pending + counts.segments_pending
+    + counts.profiles_pending + counts.streams_pending;
+
+  return json({
+    phase,
+    ...result,
+    remaining,
+    done: remaining === 0,
+    counts,
+    ...mergeRateLimit(result, budget),
+  });
+}
+
+// ─── GET /api/model ────────────────────────────────────────────────────────
+
+/**
+ * The athlete's mean-maximal power curve plus whatever model is stored.
+ *
+ * The curve is merged here (twelve rows out of however many activities), but
+ * the *fit* happens on the client. Nelder–Mead with the confidence check is
+ * three or four fits back to back, which is nothing in a browser and awkward
+ * inside a Worker's CPU limit — and the client needs the curve anyway, to show
+ * which ride produced each point.
+ */
+async function handleGetModel(request, env) {
+  const { athleteId } = await requireAthlete(request, env);
+  const since = windowStart(MODEL_WINDOW_DAYS);
+
+  const [athlete, curves, counts] = await Promise.all([
+    getAthlete(env.DB, athleteId),
+    listActivityMmp(env.DB, athleteId, since),
+    syncCounts(env.DB, athleteId, windowStart(MODEL_WINDOW_DAYS)),
+  ]);
+
+  return json({
+    athlete,
+    mmp: mergeMmpCurves(curves),
+    activities: curves.length,
+    windowDays: MODEL_WINDOW_DAYS,
+    streamsPending: counts.streams_pending,
+    stored: athlete?.cp
+      ? {
+          cp: athlete.cp,
+          wPrime: athlete.w_prime,
+          pMax: athlete.p_max,
+          source: athlete.model_source,
+          fittedAt: athlete.model_fitted_at,
+          confidence: parseJson(athlete.model_confidence),
+        }
+      : null,
+  });
+}
+
+// ─── PUT /api/model ────────────────────────────────────────────────────────
+
+/** Persist a model the client fitted. Stored per kilogram, like the reference. */
+async function handlePutModel(request, env) {
+  const { athleteId } = await requireAthlete(request, env);
+  const body = await readJson(request);
+
+  const cp = Number(body.cp);
+  const wPrime = Number(body.wPrime);
+  const pMax = Number(body.pMax);
+
+  if (![cp, wPrime, pMax].every((v) => Number.isFinite(v) && v > 0) || pMax <= cp) {
+    return json({ error: 'Invalid model parameters' }, 400);
+  }
+
+  await saveAthleteModel(env.DB, athleteId, {
+    cp, wPrime, pMax,
+    source: String(body.source || 'measured').slice(0, 32),
+    confidence: body.confidence,
+  });
+
+  return json({ ok: true, athlete: await getAthlete(env.DB, athleteId) });
+}
+
+// ─── GET /api/efforts ──────────────────────────────────────────────────────
+
+/**
+ * Efforts an athlete without a power meter can be measured by.
+ *
+ * Only the effort rows are returned, not the segments: the client already holds
+ * every segment, profile included, so it joins them locally and runs the same
+ * simulation it uses for KOM times.
+ */
+async function handleEfforts(request, env, url) {
+  const { athleteId } = await requireAthlete(request, env);
+  const days = clamp(parseInt(url.searchParams.get('window'), 10) || MODEL_WINDOW_DAYS, 7, 730);
+
+  const efforts = await listEstimationEfforts(env.DB, athleteId, { since: windowStart(days) });
+
+  return json({ efforts, windowDays: days });
+}
+
+// ─── GET /api/segments ─────────────────────────────────────────────────────
+
+async function handleSegmentList(request, env) {
+  const { athleteId } = await requireAthlete(request, env);
+  const [segments, counts] = await Promise.all([
+    listAthleteSegments(env.DB, athleteId),
+    syncCounts(env.DB, athleteId, windowStart(MODEL_WINDOW_DAYS)),
+  ]);
+  return json({ segments, counts });
+}
 
 // ─── GET /api/segments/:id ─────────────────────────────────────────────────
 
 /**
  * Cache-first segment detail lookup.
- *
- * 1. Query D1 for segment
- * 2a. Found + fresh → return from cache
- * 2b. Found + stale OR not found → fetch Strava, upsert D1, return
- *
- * Response shape: SegmentDetail (see bottom of file)
+ *   found + fresh → cache
+ *   missing, stale, or only seeded from an effort summary → fetch and upsert
  */
 async function handleSegment(request, env, segmentId) {
-  const cached = await getFromCache(env.DB, segmentId);
+  const cached = await getSegment(env.DB, segmentId);
 
-  if (cached && isFresh(cached.extracted_at)) {
+  if (cached?.detail_fetched === 1 && isFresh(cached.extracted_at)) {
     return json({ ...cached, _source: 'cache' });
   }
 
-  // Need to fetch from Strava — requires user token
   const token = getBearerToken(request);
   if (!token) return json({ error: 'Authorization required' }, 401);
 
-  const stale = !!cached; // already in DB but old
-  const segment = await fetchFromStrava(segmentId, token);
-  if (!segment) return json({ error: 'Segment not found on Strava' }, 404);
+  const raw = await stravaFetch(`/segments/${segmentId}`, token, { allow404: true });
+  if (!raw) return json({ error: 'Segment not found on Strava' }, 404);
 
-  await upsert(env.DB, segment);
+  const segment = normalizeSegmentDetail(raw);
+  await upsertSegmentDetail(env.DB, segment);
+  await recordAthleteStats(request, env, segmentId, raw);
 
-  return json({ ...segment, _source: stale ? 'stale' : 'miss' });
+  return json({ ...segment, _source: cached ? 'stale' : 'miss' });
 }
 
 // ─── POST /api/segments/:id/refresh ────────────────────────────────────────
 
-/**
- * Force re-fetch from Strava regardless of cache age.
- * Only allowed if extracted_at is older than REFRESH_MIN_AGE_DAYS.
- *
- * Returns { refreshAllowed: false } if too recent.
- */
 async function handleRefresh(request, env, segmentId) {
   const token = getBearerToken(request);
   if (!token) return json({ error: 'Authorization required' }, 401);
 
-  const cached = await getFromCache(env.DB, segmentId);
-  if (cached && !isRefreshable(cached.extracted_at)) {
+  const cached = await getSegment(env.DB, segmentId);
+  if (cached?.extracted_at && !isRefreshable(cached.extracted_at)) {
     return json({
       refreshAllowed: false,
       message: `Segment was updated less than ${REFRESH_MIN_AGE_DAYS} days ago`,
@@ -117,183 +406,163 @@ async function handleRefresh(request, env, segmentId) {
     });
   }
 
-  const segment = await fetchFromStrava(segmentId, token);
-  if (!segment) return json({ error: 'Segment not found on Strava' }, 404);
+  const raw = await stravaFetch(`/segments/${segmentId}`, token, { allow404: true });
+  if (!raw) return json({ error: 'Segment not found on Strava' }, 404);
 
-  await upsert(env.DB, segment);
+  const segment = normalizeSegmentDetail(raw);
+  await upsertSegmentDetail(env.DB, segment);
+  await recordAthleteStats(request, env, segmentId, raw);
 
   return json({ ...segment, refreshAllowed: true, _source: 'refresh' });
 }
 
-// ─── OAuth: POST /exchange ─────────────────────────────────────────────────
+/**
+ * The PR time in a segment detail belongs to the caller, not to the segment,
+ * so it is stored per athlete. Best-effort: a failure here must not fail the
+ * segment lookup itself.
+ */
+async function recordAthleteStats(request, env, segmentId, raw) {
+  if (!raw.athlete_segment_stats) return;
+  try {
+    const { athleteId } = await requireAthlete(request, env);
+    await upsertAthleteSegment(env.DB, athleteId, segmentId, {
+      pr_elapsed_time: raw.athlete_segment_stats.pr_elapsed_time,
+      effort_count: raw.athlete_segment_stats.effort_count,
+      starred: raw.starred,
+    });
+  } catch {
+    // Unidentifiable caller — the segment data is still valid.
+  }
+}
+
+// ─── OAuth ─────────────────────────────────────────────────────────────────
 
 async function handleExchange(request, env) {
-  const { code } = await request.json();
+  const { code } = await readJson(request);
   if (!code) return json({ error: 'Missing code' }, 400);
-
-  const res = await fetch('https://www.strava.com/oauth/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      client_id: env.STRAVA_CLIENT_ID,
-      client_secret: env.STRAVA_CLIENT_SECRET,
-      code,
-      grant_type: 'authorization_code',
-    }),
-  });
-
-  const data = await res.json();
-  if (!res.ok) return json({ error: data.message || 'Exchange failed' }, res.status);
-
-  return json({
-    access_token: data.access_token,
-    refresh_token: data.refresh_token,
-    expires_at: data.expires_at,
-  });
+  return oauthToken(env, { code, grant_type: 'authorization_code' });
 }
-
-// ─── OAuth: POST /refresh-token ────────────────────────────────────────────
 
 async function handleRefreshToken(request, env) {
-  const { refresh_token } = await request.json();
+  const { refresh_token } = await readJson(request);
   if (!refresh_token) return json({ error: 'Missing refresh_token' }, 400);
+  return oauthToken(env, { refresh_token, grant_type: 'refresh_token' });
+}
 
-  const res = await fetch('https://www.strava.com/oauth/token', {
+async function oauthToken(env, params) {
+  const res = await fetch(`${STRAVA_OAUTH_BASE}/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       client_id: env.STRAVA_CLIENT_ID,
       client_secret: env.STRAVA_CLIENT_SECRET,
-      refresh_token,
-      grant_type: 'refresh_token',
+      ...params,
     }),
   });
 
   const data = await res.json();
-  if (!res.ok) return json({ error: data.message || 'Refresh failed' }, res.status);
+  if (!res.ok) return json({ error: data.message || 'OAuth request failed' }, res.status);
 
   return json({
     access_token: data.access_token,
     refresh_token: data.refresh_token,
     expires_at: data.expires_at,
+    // Present on an authorization_code exchange; lets the client show who is
+    // connected without spending a /athlete request.
+    athlete: data.athlete ? { id: data.athlete.id, sex: data.athlete.sex } : undefined,
   });
-}
-
-// ─── D1 helpers ────────────────────────────────────────────────────────────
-
-async function getFromCache(db, segmentId) {
-  const result = await db
-    .prepare('SELECT * FROM segments WHERE id = ?')
-    .bind(segmentId)
-    .first();
-  return result || null;
-}
-
-async function upsert(db, segment) {
-  await db
-    .prepare(`
-      INSERT INTO segments (
-        id, name, distance, avg_grade, elev_difference,
-        start_lat, start_lng, end_lat, end_lng,
-        points, surface, total_elevation_gain,
-        kom_time, qom_time, star_count, strava_href, extracted_at
-      ) VALUES (
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?,
-        ?, ?, ?, ?, ?
-      )
-      ON CONFLICT(id) DO UPDATE SET
-        name                 = excluded.name,
-        distance             = excluded.distance,
-        avg_grade            = excluded.avg_grade,
-        elev_difference      = excluded.elev_difference,
-        start_lat            = excluded.start_lat,
-        start_lng            = excluded.start_lng,
-        end_lat              = excluded.end_lat,
-        end_lng              = excluded.end_lng,
-        points               = excluded.points,
-        surface              = excluded.surface,
-        total_elevation_gain = excluded.total_elevation_gain,
-        kom_time             = excluded.kom_time,
-        qom_time             = excluded.qom_time,
-        star_count           = excluded.star_count,
-        strava_href          = excluded.strava_href,
-        extracted_at         = excluded.extracted_at
-    `)
-    .bind(
-      segment.id,
-      segment.name,
-      segment.distance,
-      segment.avg_grade,
-      segment.elev_difference,
-      segment.start_lat,
-      segment.start_lng,
-      segment.end_lat,
-      segment.end_lng,
-      segment.points,
-      segment.surface,
-      segment.total_elevation_gain,
-      segment.kom_time,
-      segment.qom_time,
-      segment.star_count,
-      segment.strava_href,
-      segment.extracted_at,
-    )
-    .run();
-}
-
-// ─── Strava fetch ───────────────────────────────────────────────────────────
-
-/**
- * Fetches /segments/:id from Strava and normalizes to our DB shape.
- */
-async function fetchFromStrava(segmentId, token) {
-  const res = await fetch(`${STRAVA_API}/segments/${segmentId}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-
-  if (!res.ok) return null;
-  const s = await res.json();
-
-  return {
-    id:                   s.id,
-    name:                 s.name,
-    distance:             s.distance,
-    avg_grade:            s.average_grade,
-    elev_difference:      s.elevation_high - s.elevation_low,
-    start_lat:            s.start_latlng?.[0] ?? null,
-    start_lng:            s.start_latlng?.[1] ?? null,
-    end_lat:              s.end_latlng?.[0] ?? null,
-    end_lng:              s.end_latlng?.[1] ?? null,
-    points:               s.map?.polyline ?? null,
-    surface:              normalizeSurface(s),
-    total_elevation_gain: s.total_elevation_gain,
-    kom_time:             formatTime(s.xoms?.kom),
-    qom_time:             formatTime(s.xoms?.qom),
-    star_count:           s.star_count ?? 0,
-    strava_href:          s.xoms?.destination?.href ?? null,
-    extracted_at:         Math.floor(Date.now() / 1000),
-  };
 }
 
 // ─── Staleness ─────────────────────────────────────────────────────────────
 
 function isFresh(extractedAt) {
-  const ageSeconds = Math.floor(Date.now() / 1000) - extractedAt;
-  return ageSeconds < CACHE_TTL_DAYS * 86400;
+  if (!extractedAt) return false;
+  return Math.floor(Date.now() / 1000) - extractedAt < CACHE_TTL_DAYS * 86400;
 }
 
 function isRefreshable(extractedAt) {
-  const ageSeconds = Math.floor(Date.now() / 1000) - extractedAt;
-  return ageSeconds >= REFRESH_MIN_AGE_DAYS * 86400;
+  return Math.floor(Date.now() / 1000) - extractedAt >= REFRESH_MIN_AGE_DAYS * 86400;
 }
 
 // ─── Utils ─────────────────────────────────────────────────────────────────
 
+class ApiError extends Error {
+  constructor(status, message, code = null) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
 function getBearerToken(request) {
   const auth = request.headers.get('Authorization') || '';
   return auth.startsWith('Bearer ') ? auth.slice(7) : null;
+}
+
+async function readJson(request) {
+  try {
+    return (await request.json()) || {};
+  } catch {
+    return {};
+  }
+}
+
+function clamp(n, lo, hi) {
+  return Math.min(hi, Math.max(lo, n));
+}
+
+/** Epoch seconds `days` ago — the left edge of a rolling window. */
+function windowStart(days) {
+  return Math.floor(Date.now() / 1000) - days * 86400;
+}
+
+function parseJson(text) {
+  try { return text ? JSON.parse(text) : null; } catch { return null; }
+}
+
+/**
+ * What the client needs to decide whether to keep looping or back off.
+ *
+ * Two things can stop a batch early and both mean "no more Strava requests
+ * until the window resets": an actual 429 (reported by the phase in
+ * `result.rateLimited`) and our own reserve running out (`budget.reason`).
+ * Stopping because the per-call work limit was reached ('calls') is normal —
+ * the client should come straight back.
+ */
+function mergeRateLimit(result, budget) {
+  const budgetStopped = budget.limited || budget.reason === 'short' || budget.reason === 'daily';
+  const rateLimited = !!result.rateLimited || budgetStopped;
+
+  return {
+    rateLimited,
+    retryAfter: rateLimited ? (result.retryAfter ?? budget.retryAfter) : null,
+    budgetStopped: budget.reason,
+    requestsLeft: budget.shortRemaining,
+  };
+}
+
+function errorResponse(err) {
+  if (err instanceof ApiError) {
+    return json({ error: err.message, code: err.code }, err.status);
+  }
+
+  if (err instanceof StravaError) {
+    if (err.status === 429) {
+      return json({ error: 'Strava rate limit reached', code: 'rate_limited', retryAfter: err.retryAfter }, 429);
+    }
+    // A missing scope and an expired token both come back as 401. Separating
+    // them is the difference between "log in again" and "grant more access".
+    if (isScopeError(err)) {
+      return json({
+        error: 'Strava denied access. Reconnect to grant activity permissions.',
+        code: 'scope_required',
+      }, 403);
+    }
+    return json({ error: err.message, code: 'strava_error' }, err.status);
+  }
+
+  console.error('Worker error:', err?.stack || err);
+  return json({ error: 'Internal server error' }, 500);
 }
 
 function json(data, status = 200) {
@@ -302,53 +571,3 @@ function json(data, status = 200) {
     headers: { 'Content-Type': 'application/json' },
   });
 }
-
-/**
- * Strava doesn't reliably expose surface in the segment endpoint.
- * Best approximation: segment.segment_type or activity_type.
- * 'MTB', 'trail', 'dirt' → 'unpaved', everything else → 'paved'.
- */
-function normalizeSurface(segment) {
-  const type = (segment.segment_type || segment.activity_type || '').toLowerCase();
-  if (['mtb', 'trail', 'dirt', 'gravel'].some(t => type.includes(t))) {
-    return 'unpaved';
-  }
-  return 'paved';
-}
-
-function formatTime(timeStr) {
-  if (!timeStr) return null;
-  // Strava xoms.kom already returns e.g. "5:32" — pass through
-  return timeStr;
-}
-
-// ─── TypeScript-style interface docs (for frontend reference) ───────────────
-
-/**
- * SegmentDetail — shape returned by GET /api/segments/:id
- *
- * {
- *   id:                   number
- *   name:                 string
- *   distance:             number        // meters
- *   avg_grade:            number        // percent
- *   elev_difference:      number        // meters
- *   start_lat:            number
- *   start_lng:            number
- *   end_lat:              number
- *   end_lng:              number
- *   points:               string        // encoded polyline
- *   surface:              'paved' | 'unpaved'
- *   total_elevation_gain: number
- *   kom_time:             string        // "5:32"
- *   qom_time:             string        // "6:11"
- *   star_count:           number
- *   strava_href:          string        // deep link
- *   extracted_at:         number        // Unix seconds
- *   _source:              'cache' | 'miss' | 'stale' | 'refresh'
- * }
- *
- * RefreshResponse (POST /api/segments/:id/refresh)
- * Same as SegmentDetail + { refreshAllowed: boolean }
- * If refreshAllowed === false, no other fields are present.
- */

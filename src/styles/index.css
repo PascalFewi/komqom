@@ -354,40 +354,44 @@ body {
   border-top-color: var(--bg-card) !important;
 }
 
-/* ── Search Here Button ───────────────────────── */
+/* ── Sync badge (top bar) ─────────────────────── */
 
-.search-here-btn {
-  position: absolute;
-  top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 600;
-  padding: 8px 18px;
-  background: var(--bg-card);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 20px;
-  color: var(--text-primary);
-  font-family: 'DM Sans', sans-serif;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
-  transition: background 0.15s, border-color 0.15s;
-  white-space: nowrap;
+.topbar-sync {
   display: flex;
   align-items: center;
-  gap: 7px;
-}
-
-.search-here-btn:hover {
-  background: var(--bg-panel);
-  border-color: rgba(255, 255, 255, 0.2);
-}
-
-.search-here-loading {
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
   color: var(--text-muted);
-  cursor: default;
-  pointer-events: none;
+  white-space: nowrap;
+}
+
+.topbar-sync-waiting {
+  color: var(--yellow);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.topbar-sync-error {
+  color: var(--red);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+/* ── Sync section (settings) ──────────────────── */
+
+.modal-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.modal-sync-stat {
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 /* ── Segment Panel ────────────────────────────── */
@@ -398,14 +402,34 @@ body {
   left: 0;
   right: 0;
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
   padding: 0 12px;
   z-index: 500;
   pointer-events: none;
 }
 
-.panel > * {
+/* The panel itself must not capture map drags — only its controls do. */
+.panel-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-row > * {
+  pointer-events: all;
+}
+
+.panel-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 0 28px;      /* line up with the cards, past the arrows */
+  pointer-events: none;
+}
+
+.panel-toolbar > * {
   pointer-events: all;
 }
 
@@ -921,6 +945,20 @@ body {
     padding: 0 6px;
   }
 
+  .panel-toolbar {
+    padding: 0 6px;
+    gap: 6px;
+  }
+
+  .range-filter {
+    max-width: none;
+  }
+
+  /* The sync badge and the model toggle matter more than the segment count. */
+  .topbar-badge {
+    display: none;
+  }
+
   /* Modal: bottom sheet on mobile */
   .modal-overlay {
     align-items: flex-end;
@@ -938,3 +976,228 @@ body {
   }
 }
 
+/* ── Power model marker ───────────────────────── */
+
+/* Ø = required power came from the average-grade formula, not a simulation. */
+.seg-method-mark {
+  margin-left: 6px;
+  opacity: 0.55;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.seg-difficulty-implausible {
+  background-color: rgba(107, 114, 128, 0.3) !important;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* ── Power model panel ────────────────────────── */
+
+.modal-model-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.modal-model-param {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.modal-confidence {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.modal-confidence-high { color: var(--green); }
+.modal-confidence-low  { color: var(--yellow); }
+.modal-confidence-none { color: var(--text-dim); }
+
+.modal-mmp {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.modal-mmp summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.modal-mmp-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.modal-mmp-list li {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+/* ── Ranking metrics on the card ──────────────── */
+
+.seg-metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.seg-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+
+/* The metric being sorted on is marked, so the order is never a mystery. */
+.seg-metric-active {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--border);
+}
+
+.seg-metric-value {
+  font-size: 15px;
+  font-weight: 700;
+  font-family: 'DM Mono', monospace;
+}
+
+.seg-metric-sub {
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+/* A segment you have never timed cannot be ranked by proximity. */
+.seg-card-nopb {
+  opacity: 0.62;
+}
+
+.seg-wattgap {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-family: 'DM Mono', monospace;
+}
+
+/* ── Range filter ─────────────────────────────── */
+
+.range-filter {
+  flex: 1;
+  min-width: 170px;
+  max-width: 280px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 10px 4px;
+}
+
+.range-filter-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.range-filter-label {
+  color: var(--text-dim);
+}
+
+.range-filter-value {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-family: 'DM Mono', monospace;
+  font-weight: 600;
+}
+
+.range-filter-reset {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.range-filter-reset:hover {
+  color: var(--accent);
+}
+
+.range-filter-track {
+  position: relative;
+  height: 20px;
+}
+
+.range-filter-track::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 9px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.range-filter-fill {
+  position: absolute;
+  top: 9px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* Two inputs share one track: the tracks are transparent and only the thumbs
+   take pointer events, so neither slider blocks the other. */
+.range-filter-track input[type='range'] {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  background: none;
+  appearance: none;
+  -webkit-appearance: none;
+  pointer-events: none;
+}
+
+.range-filter-track input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  pointer-events: all;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: 2px solid var(--accent);
+  cursor: pointer;
+}
+
+.range-filter-track input[type='range']::-moz-range-thumb {
+  pointer-events: all;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: 2px solid var(--accent);
+  cursor: pointer;
+}

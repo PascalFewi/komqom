@@ -1,0 +1,140 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import {
+  calculateSegmentDifficulty, getSegmentDifficulty, clearPowerCache, parseKomTime,
+} from './segmentDifficulty.js';
+import { encodeProfile } from './segmentProfile.js';
+
+const uniform = (length, grade, ds = 10) =>
+  Array.from({ length: Math.round(length / ds) }, () => ({ ds, grade }));
+
+beforeEach(clearPowerCache);
+
+describe('parseKomTime', () => {
+  it.each([
+    ['5:32', 332],
+    ['1:23:45', 5025],
+    ['45', 45],
+    ['45s', 45],
+  ])('parses %s', (input, seconds) => {
+    expect(parseKomTime(input)).toBe(seconds);
+  });
+
+  it.each([['—'], [''], [null], ['abc']])('rejects %s', (input) => {
+    expect(parseKomTime(input)).toBe(null);
+  });
+});
+
+describe('choice of power model', () => {
+  const base = {
+    distance: 2000,
+    elevation: 100,
+    komTime: '5:00',
+    riderMass: 75,
+    profilePhysics: { CdA: 0.32, bikeMass: 8, Crr: 0.004 },
+  };
+
+  it('falls back to the average-grade formula with no profile', () => {
+    const result = calculateSegmentDifficulty(base);
+
+    expect(result.isValid).toBe(true);
+    expect(result.method).toBe('average-grade');
+  });
+
+  it('simulates along the profile when one is stored', () => {
+    const result = calculateSegmentDifficulty({
+      ...base,
+      profileJson: encodeProfile(uniform(2000, 0.05)),
+      cacheKey: 'seg-1|road|paved',
+    });
+
+    expect(result.isValid).toBe(true);
+    expect(result.method).toBe('profile');
+    expect(result.komPower).toBeGreaterThan(0);
+  });
+
+  it('agrees with the formula on a constant-grade climb', () => {
+    // Same segment, both models. On uniform grade they must not disagree —
+    // if they do, one of them has a units or sign problem.
+    const formula = calculateSegmentDifficulty(base);
+    const simulated = calculateSegmentDifficulty({
+      ...base,
+      profileJson: encodeProfile(uniform(2000, 0.05)),
+      cacheKey: 'seg-2|road|paved',
+    });
+
+    const diff = Math.abs(simulated.komPower - formula.komPower) / formula.komPower;
+    expect(diff).toBeLessThan(0.02);
+  });
+
+  it('scores a rolling segment harder than the formula does', () => {
+    // Up 2 km at 5 %, down 2 km at 5 %: average grade 0, so the formula sees a
+    // flat 4 km and misses both the unrecoverable climbing and the cubic drag.
+    const rolling = [...uniform(2000, 0.05), ...uniform(2000, -0.05)];
+
+    const shared = { ...base, distance: 4000, elevation: 0, komTime: '8:00' };
+    const formula = calculateSegmentDifficulty(shared);
+    const simulated = calculateSegmentDifficulty({
+      ...shared,
+      profileJson: encodeProfile(rolling),
+      cacheKey: 'seg-3|road|paved',
+    });
+
+    expect(simulated.difficultyScore).toBeGreaterThan(formula.difficultyScore);
+  });
+
+  it('flags a time no plausible power explains', () => {
+    const result = calculateSegmentDifficulty({
+      ...base,
+      komTime: '0:30',                                   // 2 km, 100 m up, in 30 s
+      profileJson: encodeProfile(uniform(2000, 0.05)),
+      cacheKey: 'seg-4|road|paved',
+    });
+
+    expect(result.isValid).toBe(false);
+    expect(result.note).toBe('implausible');
+    expect(result.method).toBe('profile');
+  });
+
+  it('ignores a corrupt profile rather than failing', () => {
+    const result = calculateSegmentDifficulty({ ...base, profileJson: 'not json' });
+
+    expect(result.isValid).toBe(true);
+    expect(result.method).toBe('average-grade');
+  });
+});
+
+describe('getSegmentDifficulty', () => {
+  const segment = (details) => ({
+    data: { id: 42, distance: 2000, elev_difference: 100 },
+    details: { id: 42, distance: 2000, total_elevation_gain: 100, kom_time: '5:00', qom_time: '6:00', ...details },
+    surface: 'paved',
+  });
+
+  it('uses the QOM time for queens', () => {
+    const king = getSegmentDifficulty(segment(), 75, 'king');
+    const queen = getSegmentDifficulty(segment(), 75, 'queen');
+
+    // Same segment, more time → less power → an easier score.
+    expect(queen.difficultyScore).toBeLessThan(king.difficultyScore);
+  });
+
+  it('picks up a stored profile from the segment row', () => {
+    const withProfile = segment({ profile_json: encodeProfile(uniform(2000, 0.05)) });
+
+    expect(getSegmentDifficulty(withProfile, 75).method).toBe('profile');
+    expect(getSegmentDifficulty(segment(), 75).method).toBe('average-grade');
+  });
+
+  it('separates cache entries per bike profile and rider mass', () => {
+    const withProfile = segment({ profile_json: encodeProfile(uniform(2000, 0.05)) });
+
+    const road = getSegmentDifficulty(withProfile, 75, 'king', 'road');
+    const mtb = getSegmentDifficulty(withProfile, 75, 'king', 'mtb');
+    const heavier = getSegmentDifficulty(withProfile, 90, 'king', 'road');
+
+    // An MTB is heavier and draggier, so the same time needs more watts.
+    expect(mtb.komPower).toBeGreaterThan(road.komPower);
+    // A heavier rider needs more watts for the same time, too.
+    expect(heavier.komPower).toBeGreaterThan(road.komPower);
+  });
+});

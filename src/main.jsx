@@ -1,7 +1,10 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
+import { purgeLegacyCaches } from './lib/legacyCache.js';
 import './styles/index.css';
+
+purgeLegacyCaches();
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

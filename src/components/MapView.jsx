@@ -6,9 +6,11 @@ import {
   TILE_ATTRIBUTION,
   DEFAULT_CENTER,
   DEFAULT_ZOOM,
-  MIN_ZOOM_FOR_SEGMENTS,
   COLOR_DEFAULT,
   COLOR_ACTIVE,
+  COLOR_MARKER_STROKE,
+  SEGMENT_WEIGHT,
+  SEGMENT_OPACITY,
   MOVE_DEBOUNCE,
 } from '../lib/constants.js';
 
@@ -16,14 +18,19 @@ import {
  * Leaflet map component.
  *
  * Responsibilities:
- * - Initialize Leaflet map with dark CARTO tiles
+ * - Initialize Leaflet map with light CARTO (Positron) tiles
  * - Draw segment polylines + start markers
+ * - Frame the athlete's segments on first load
  * - Highlight active segment
- * - Emit bounds on map move (debounced)
- * - Show zoom hint when too far out
+ * - Emit bounds on map move (debounced), for the panel's client-side filter
+ *
+ * Segments are no longer fetched per map view (that needed /segments/explore),
+ * so there is no minimum zoom and no "search here": everything the athlete has
+ * ridden is already loaded, and moving the map only changes what is listed.
  *
  * Props:
- * - segments: { [id]: { data, details } }
+ * - segments: { [id]: { data, details } } — everything that could be drawn
+ * - visibleIds: Set of ids that pass the current filters; others are hidden
  * - activeId: currently highlighted segment ID
  * - onBoundsChange(bounds): called with [SW_lat, SW_lng, NE_lat, NE_lng]
  * - onSegmentClick(id): called when a segment is clicked on the map
@@ -38,11 +45,12 @@ function getAdjustedBounds(map, panelOffset) {
   return [adjustedSouth, b.getWest(), b.getNorth(), b.getEast()];
 }
 
-export default function MapView({ segments, activeId, onBoundsChange, onSegmentClick, bikeProfile, onZoomChange, panelOffset }) {
+export default function MapView({ segments, activeId, onBoundsChange, onSegmentClick, visibleIds, panelOffset }) {
   const mapRef = useRef(null);         // Leaflet Map instance
   const containerRef = useRef(null);   // DOM element
   const layersRef = useRef({});        // segmentId -> { polyline, marker }
   const debounceRef = useRef(null);
+  const hasFramedRef = useRef(false);   // segments have been fitted once
   const panelOffsetRef = useRef(panelOffset || 0);
   panelOffsetRef.current = panelOffset || 0;
 
@@ -65,13 +73,9 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
     map.on('moveend', () => {
       clearTimeout(debounceRef.current);
       debounceRef.current = setTimeout(() => {
-        if (map.getZoom() < MIN_ZOOM_FOR_SEGMENTS) return;
         boundsCallbackRef.current(getAdjustedBounds(map, panelOffsetRef.current));
       }, MOVE_DEBOUNCE);
     });
-
-    // Try geolocation
-    map.locate({ setView: true, maxZoom: 14 });
 
     mapRef.current = map;
 
@@ -103,8 +107,8 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
 
       const polyline = L.polyline(coords, {
         color: COLOR_DEFAULT,
-        weight: 3,
-        opacity: 0.8,
+        weight: SEGMENT_WEIGHT,
+        opacity: SEGMENT_OPACITY,
       }).addTo(map);
 
       const marker = L.circleMarker(seg.data.start_latlng, {
@@ -112,7 +116,7 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
         fillColor: COLOR_DEFAULT,
         fillOpacity: 1,
         stroke: true,
-        color: '#fff',
+        color: COLOR_MARKER_STROKE,
         weight: 1.5,
       }).addTo(map);
 
@@ -138,17 +142,27 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
         delete layersRef.current[id];
       }
     }
+
+    // Frame the athlete's segments once, when the first batch arrives. Only
+    // once: a long sync keeps adding segments, and refitting mid-pan would
+    // yank the map out from under the user.
+    const drawn = Object.values(layersRef.current);
+    if (!hasFramedRef.current && drawn.length > 0) {
+      hasFramedRef.current = true;
+      const group = L.featureGroup(drawn.map((l) => l.polyline));
+      map.fitBounds(group.getBounds(), { padding: [40, 40], maxZoom: 14 });
+    }
   }, [segments, onSegmentClick]);
 
-  // ── Show/hide layers based on bike profile ──────────────────────
+  // ── Show only what the panel is listing ─────────────────────────
+  // The map and the list must agree: the same bike profile, metric range and
+  // ranking decide both, and that decision is made once in useRankedSegments.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !visibleIds) return;
+
     for (const [id, layers] of Object.entries(layersRef.current)) {
-      const seg = segments[id];
-      if (!seg) continue;
-      const isVisible = bikeProfile === 'mtb' || seg.surface !== 'unpaved';
-      if (isVisible) {
+      if (visibleIds.has(Number(id))) {
         if (!map.hasLayer(layers.polyline)) layers.polyline.addTo(map);
         if (!map.hasLayer(layers.marker)) layers.marker.addTo(map);
       } else {
@@ -156,7 +170,7 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
         layers.marker.remove();
       }
     }
-  }, [bikeProfile, segments]);
+  }, [visibleIds, segments]);
 
   // ── Highlight active segment ────────────────────────────────────
   useEffect(() => {
@@ -166,8 +180,8 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
       const isActive = Number(id) === activeId;
       layers.polyline.setStyle({
         color: isActive ? COLOR_ACTIVE : COLOR_DEFAULT,
-        weight: isActive ? 5 : 3,
-        opacity: isActive ? 1 : 0.8,
+        weight: isActive ? SEGMENT_WEIGHT + 2 : SEGMENT_WEIGHT,
+        opacity: isActive ? 1 : SEGMENT_OPACITY,
       });
       layers.marker.setStyle({ fillColor: isActive ? COLOR_ACTIVE : COLOR_DEFAULT });
       layers.marker.setRadius(isActive ? 7 : 5);
@@ -186,21 +200,6 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
     const handleResize = () => mapRef.current?.invalidateSize();
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  // ── Report zoom level to parent ─────────────────────────────────
-  const onZoomChangeRef = useRef(onZoomChange);
-  onZoomChangeRef.current = onZoomChange;
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      if (!mapRef.current) return;
-      clearInterval(interval);
-      const check = () => onZoomChangeRef.current?.(mapRef.current.getZoom() < MIN_ZOOM_FOR_SEGMENTS);
-      mapRef.current.on('zoomend', check);
-      check();
-    }, 200);
-    return () => clearInterval(interval);
   }, []);
 
   return (

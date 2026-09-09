@@ -1,12 +1,27 @@
 import React, { useState } from 'react';
-import { parseKomTime } from '../lib/segmentDifficulty.js';
+import { formatSeconds } from '../lib/segmentMetrics.js';
 
 const REFRESH_MIN_AGE_DAYS = 7;
 
-export default function SegmentCard({ segment, difficulty, isActive, onClick, genderType, onRefresh }) {
+/**
+ * Which power model produced the number. The distinction matters: on rolling
+ * terrain the average-grade formula understates the effort, so a segment marked
+ * Ø is not directly comparable with a simulated one.
+ */
+const POWER_METHOD_HINT = {
+  profile: 'Simuliert entlang des Höhenprofils',
+  'average-grade': 'Kein Höhenprofil vorhanden — geschätzt aus der Durchschnittssteigung',
+};
+
+const IMPLAUSIBLE_HINT =
+  'Keine realistische Leistung erklärt diese Zeit — vermutlich ein GPS-Fehler ' +
+  'oder eine Fahrt mit Motor.';
+
+export default function SegmentCard({ segment, metrics, isActive, onClick, genderType, sortMode, onRefresh }) {
   const [refreshing, setRefreshing] = useState(false);
   const { data, details } = segment;
-  const { komPower, komPowerWKg, difficultyClass, isValid } = difficulty;
+  const { difficulty, komSeconds, pbSeconds, hasPb, proximity, timeGap, wattGap } = metrics;
+  const { komPower, difficultyClass, isValid, method, note } = difficulty;
 
   const dist = details?.distance || data.distance;
   const distStr = formatDistance(dist);
@@ -21,11 +36,9 @@ export default function SegmentCard({ segment, difficulty, isActive, onClick, ge
   const isQueen = genderType === 'queen';
   const komQomTime = (isQueen ? details?.qom_time : details?.kom_time) || '—';
 
-  const komSeconds = parseKomTime(komQomTime);
   const avgSpeed =
     komSeconds && dist ? `${((dist / komSeconds) * 3.6).toFixed(1)} km/h` : '—';
 
-  const elevProfile = data.elevation_profile;
   const starCount = details?.star_count ?? '';
   const stravaHref = details?.strava_href?.replace('strava://', 'https://www.strava.com/').replace(/\/leaderboard$/, '');
 
@@ -44,29 +57,21 @@ export default function SegmentCard({ segment, difficulty, isActive, onClick, ge
   }
 
   return (
-    <div className={`seg-card ${isActive ? 'active' : ''}`} onClick={onClick}>
+    <div
+      className={`seg-card ${isActive ? 'active' : ''} ${!hasPb ? 'seg-card-nopb' : ''}`}
+      onClick={onClick}
+    >
       <div className="seg-card-header">
         <div className="seg-name" title={data.name}>
           {data.name}
         </div>
         <div className="seg-star" onClick={(e) => e.stopPropagation()}>
-          <svg
-            className="seg-star-icon"
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-          >
+          <svg className="seg-star-icon" viewBox="0 0 24 24" width="16" height="16">
             <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
           </svg>
           <span className="seg-star-count">{starCount}</span>
         </div>
       </div>
-
-      {elevProfile && (
-        <div className="seg-grade-profile">
-          <img src={elevProfile} alt="Elevation profile" height="25" />
-        </div>
-      )}
 
       <div className="seg-stats">
         <Stat label="Länge" value={distStr} />
@@ -75,12 +80,48 @@ export default function SegmentCard({ segment, difficulty, isActive, onClick, ge
         <Stat label="Ø Speed" value={avgSpeed} />
       </div>
 
+      {/* Both ranking numbers, whichever mode is active — the one being sorted
+          on is highlighted so the order is never a mystery. */}
+      <div className="seg-metrics">
+        <Metric
+          label="Machbarkeit"
+          value={isValid ? `${Math.round(difficulty.difficultyScore)}` : '—'}
+          sub={isValid ? difficultyClass.label : null}
+          color={isValid ? difficultyClass.color : null}
+          active={sortMode === 'beatability'}
+        />
+        <Metric
+          label="KOM-Nähe"
+          value={proximity != null ? `${proximity.toFixed(0)}%` : '—'}
+          sub={
+            hasPb
+              ? `PB ${formatSeconds(pbSeconds)}${timeGap != null ? ` · +${timeGap.toFixed(0)}%` : ''}`
+              : 'keine Zeit'
+          }
+          active={sortMode === 'proximity'}
+        />
+      </div>
+
       {isValid && (
         <div
           className="seg-difficulty-bar"
           style={{ backgroundColor: difficultyClass.color + '4D' }}
+          title={POWER_METHOD_HINT[method]}
         >
           ~ {komPower.toFixed(0)} W  für {komQomTime}
+          {method === 'average-grade' && <span className="seg-method-mark">Ø</span>}
+        </div>
+      )}
+
+      {note === 'implausible' && (
+        <div className="seg-difficulty-bar seg-difficulty-implausible" title={IMPLAUSIBLE_HINT}>
+          Zeit nicht plausibel für {komQomTime}
+        </div>
+      )}
+
+      {wattGap != null && wattGap > 0 && (
+        <div className="seg-wattgap" title="Mehrleistung gegenüber deiner Bestzeit">
+          +{wattGap.toFixed(2)} W/kg für den {isQueen ? 'QOM' : 'KOM'}
         </div>
       )}
 
@@ -120,6 +161,16 @@ function Stat({ label, value }) {
     <div className="seg-stat">
       <span className="seg-stat-label">{label}</span>
       <span className="seg-stat-value">{value}</span>
+    </div>
+  );
+}
+
+function Metric({ label, value, sub, color, active }) {
+  return (
+    <div className={`seg-metric ${active ? 'seg-metric-active' : ''}`}>
+      <span className="seg-stat-label">{label}</span>
+      <span className="seg-metric-value" style={color ? { color } : undefined}>{value}</span>
+      {sub && <span className="seg-metric-sub">{sub}</span>}
     </div>
   );
 }

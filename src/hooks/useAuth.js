@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   STRAVA_CLIENT_ID,
+  STRAVA_SCOPE,
   REDIRECT_URI,
+  API_BASE,
   LS_ACCESS_TOKEN,
   LS_REFRESH_TOKEN,
   LS_TOKEN_EXPIRES,
@@ -51,7 +53,7 @@ export function useAuth() {
     setError(null);
 
     try {
-      const res = await fetch('/exchange', {
+      const res = await fetch(`${API_BASE}/exchange`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ code }),
@@ -80,7 +82,7 @@ export function useAuth() {
     }
 
     try {
-      const res = await fetch('/refresh-token', {
+      const res = await fetch(`${API_BASE}/refresh-token`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refresh_token: refreshTok }),
@@ -139,7 +141,11 @@ export function useAuth() {
       client_id: STRAVA_CLIENT_ID,
       redirect_uri: REDIRECT_URI,
       response_type: 'code',
-      scope: 'read',
+      scope: STRAVA_SCOPE,
+      // Strava skips its consent screen for a returning athlete, which would
+      // silently re-issue a token with the old, narrower scope. `force` makes
+      // the new permissions actually get granted.
+      approval_prompt: 'force',
     });
     window.location.href = `https://www.strava.com/oauth/authorize?${params}`;
   }, []);

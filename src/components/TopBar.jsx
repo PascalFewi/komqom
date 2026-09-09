@@ -1,11 +1,99 @@
 import React from 'react';
 
-export default function TopBar({ segmentCount, onSettingsOpen }) {
+/**
+ * The sync badge is deliberately visible rather than a hidden background task:
+ * a first sync of a long ride history takes several Strava rate-limit windows,
+ * and an app that looks idle for that long looks broken.
+ */
+function SyncBadge({ sync }) {
+  const { status, progress, message } = sync;
+
+  if (status === 'idle' || status === 'done') return null;
+
+  if (status === 'waiting' || status === 'paused') {
+    return (
+      <span className="topbar-sync topbar-sync-waiting" title={message || ''}>
+        ⏸ Warte auf Strava
+      </span>
+    );
+  }
+
+  if (status === 'error') {
+    return (
+      <span className="topbar-sync topbar-sync-error" title={message || ''}>
+        Sync fehlgeschlagen
+      </span>
+    );
+  }
+
+  const { total, done, segmentsPending, profilesPending, streamsPending, label } = progress;
+
+  // The efforts phase has a real denominator — activities fetched out of
+  // activities known. The later phases only know how much is left, so they
+  // count down instead of up.
+  const remainder =
+    segmentsPending > 0 ? `noch ${segmentsPending} Segmente`
+    : profilesPending > 0 ? `noch ${profilesPending} Profile`
+    : streamsPending > 0 ? `noch ${streamsPending} Fahrten`
+    : null;
+
+  const detail = done >= total && remainder
+    ? remainder
+    : total > 0
+      ? `${done}/${total} Aktivitäten`
+      : '…';
+
+  return (
+    <span className="topbar-sync" title={label || 'Sync läuft'}>
+      <span className="loading-spinner" />
+      {detail}
+    </span>
+  );
+}
+
+/**
+ * Reference athlete vs the athlete's own curve. Shown only once a personal
+ * model exists — before that the choice would be between one option and an
+ * explanation of why the other is missing, which belongs in settings.
+ */
+function ModelToggle({ mode, onChange }) {
+  return (
+    <div className="topbar-type-toggle" title="Vergleichsmaßstab für den Score">
+      <button
+        className={`topbar-type-btn ${mode === 'reference' ? 'active' : ''}`}
+        onClick={() => onChange('reference')}
+      >
+        Referenz
+      </button>
+      <button
+        className={`topbar-type-btn ${mode === 'me' ? 'active' : ''}`}
+        onClick={() => onChange('me')}
+      >
+        Ich
+      </button>
+    </div>
+  );
+}
+
+export default function TopBar({
+  segmentCount,
+  onSettingsOpen,
+  sync,
+  modelMode,
+  onModelModeChange,
+  modelAvailable,
+}) {
   return (
     <div className="topbar">
       <div className="topbar-title">KOM QOM</div>
 
       <div className="topbar-right">
+        {sync && <SyncBadge sync={sync} />}
+
+        {modelAvailable && (
+          <ModelToggle mode={modelMode} onChange={onModelModeChange} />
+        )}
+
         <span className="topbar-badge">
           {segmentCount} segment{segmentCount !== 1 ? 's' : ''}
         </span>

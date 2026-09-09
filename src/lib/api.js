@@ -1,14 +1,84 @@
-async function workerRequest(path, token, method = 'GET') {
-  const res = await fetch(path, {
-    method,
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!res.ok) {
-    const err = new Error(`Worker error: ${res.status}`);
-    err.status = res.status;
-    throw err;
+import { API_BASE } from './constants.js';
+
+/**
+ * Client for our Cloudflare Worker.
+ *
+ * Since /segments/explore became Extended-Access-only, the browser no longer
+ * talks to Strava directly at all: every Strava call goes through the Worker,
+ * which owns the rate-limit budget and the D1 cache.
+ */
+
+/** Error carrying the Worker's status and machine-readable `code`. */
+export class ApiError extends Error {
+  constructor(status, message, { code = null, retryAfter = null } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.retryAfter = retryAfter;
   }
-  return res.json();
+}
+
+async function workerRequest(path, token, { method = 'GET', body = null } = {}) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    // Non-JSON response (e.g. an HTML error page from the edge).
+  }
+
+  if (!res.ok) {
+    throw new ApiError(res.status, data?.error || `Worker error: ${res.status}`, {
+      code: data?.code,
+      retryAfter: data?.retryAfter,
+    });
+  }
+
+  return data;
+}
+
+// ─── Athlete ────────────────────────────────────────────────────────────────
+
+/**
+ * Stored profile + sync progress.
+ * @returns {Promise<{ athlete: object, counts: object, neverSynced: boolean }>}
+ */
+export function getAthleteProfile(token) {
+  return workerRequest('/api/athlete', token);
+}
+
+// ─── Sync ───────────────────────────────────────────────────────────────────
+
+/**
+ * Phase 1 — list activities. Repeat with the returned `nextPage`/`after`
+ * until `done`.
+ */
+export function syncStart(token, { page = 1, after = 0 } = {}) {
+  return workerRequest('/api/sync/start', token, { method: 'POST', body: { page, after } });
+}
+
+/**
+ * Phases 2 and 3 — fetch segment efforts, then segment details.
+ * Repeat until `done`; back off for `retryAfter` seconds when `rateLimited`.
+ */
+export function syncStep(token, { limit = 20 } = {}) {
+  return workerRequest('/api/sync/step', token, { method: 'POST', body: { limit } });
+}
+
+// ─── Segments ───────────────────────────────────────────────────────────────
+
+/** Every segment the athlete has ridden, with KOM/QOM and their PB. */
+export function getSegments(token) {
+  return workerRequest('/api/segments', token);
 }
 
 export function getSegmentDetail(token, id) {
@@ -16,5 +86,32 @@ export function getSegmentDetail(token, id) {
 }
 
 export function refreshSegment(token, id) {
-  return workerRequest(`/api/segments/${id}/refresh`, token, 'POST');
+  return workerRequest(`/api/segments/${id}/refresh`, token, { method: 'POST' });
+}
+
+// ─── Power model (Workstream C) ─────────────────────────────────────────────
+
+/**
+ * The athlete's measured mean-maximal power curve plus any stored model.
+ * @returns {Promise<{athlete, mmp: Array, stored: object|null, windowDays: number}>}
+ */
+export function getModel(token) {
+  return workerRequest('/api/model', token);
+}
+
+/** Persist a model fitted on the client. Values per kilogram. */
+export function saveModel(token, { cp, wPrime, pMax, source, confidence }) {
+  return workerRequest('/api/model', token, {
+    method: 'PUT',
+    body: { cp, wPrime, pMax, source, confidence },
+  });
+}
+
+/**
+ * Efforts usable as power estimates when there is no power meter.
+ * Segments are not included — the client already has them.
+ */
+export function getEstimationEfforts(token, { window } = {}) {
+  const query = window ? `?window=${window}` : '';
+  return workerRequest(`/api/efforts${query}`, token);
 }

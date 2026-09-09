@@ -1,20 +1,29 @@
 import React, { useState, useEffect, useRef } from 'react';
 import SegmentCard from './SegmentCard.jsx';
-import { getSegmentDifficulty } from '../lib/segmentDifficulty.js';
+import RangeFilter from './RangeFilter.jsx';
+import { SORT_MODES } from '../lib/segmentMetrics.js';
 
 const SCROLL_AMOUNT = 252; // card width + gap
 
+/**
+ * The ranked segment list.
+ *
+ * Ranking and filtering happen in useRankedSegments, because the map needs the
+ * same answer — this component only presents it.
+ */
 export default function SegmentPanel({
-  segments,
+  ranked,
   activeId,
   onSelect,
   loading,
-  mapBounds,
   genderType,
-  riderMass,
-  bikeProfile,
   onRefreshSegment,
   onHeightChange,
+  sortMode,
+  onSortModeChange,
+  range,
+  onRangeChange,
+  metricBounds,
 }) {
   const scrollRef = useRef(null);
   const panelRef = useRef(null);
@@ -36,29 +45,6 @@ export default function SegmentPanel({
     return () => ro.disconnect();
   }, [onHeightChange]);
 
-  const visible = Object.entries(segments)
-    .filter(([_, s]) => {
-      if (mapBounds) {
-        const [swLat, swLng, neLat, neLng] = mapBounds;
-        const [lat, lng] = s.data.start_latlng;
-        if (!(lat >= swLat && lat <= neLat && lng >= swLng && lng <= neLng)) return false;
-      }
-      if (bikeProfile === 'road' && s.surface === 'unpaved') return false;
-      return true;
-    })
-    .map(([id, seg]) => ({
-      id,
-      seg,
-      difficulty: getSegmentDifficulty(seg, riderMass, genderType, bikeProfile),
-    }));
-
-  visible.sort((a, b) => {
-    if (a.difficulty.isValid !== b.difficulty.isValid) {
-      return a.difficulty.isValid ? -1 : 1;
-    }
-    return (a.difficulty.difficultyScore || 0) - (b.difficulty.difficultyScore || 0);
-  });
-
   function updateArrows() {
     const el = scrollRef.current;
     if (!el) return;
@@ -68,7 +54,7 @@ export default function SegmentPanel({
 
   useEffect(() => {
     updateArrows();
-  }, [visible.length]);
+  }, [ranked.length]);
 
   useEffect(() => {
     if (activeId && scrollRef.current) {
@@ -83,42 +69,69 @@ export default function SegmentPanel({
     setTimeout(updateArrows, 350);
   }
 
+  const mode = SORT_MODES[sortMode] || SORT_MODES.beatability;
+
   return (
     <div className="panel" ref={panelRef}>
-      <button
-        className={`panel-arrow panel-arrow-left ${canLeft ? '' : 'panel-arrow-hidden'}`}
-        onClick={() => scrollBy(-1)}
-      >&lt;</button>
+      <div className="panel-toolbar">
+        <div className="topbar-type-toggle">
+          {Object.values(SORT_MODES).map((option) => (
+            <button
+              key={option.key}
+              className={`topbar-type-btn ${sortMode === option.key ? 'active' : ''}`}
+              onClick={() => onSortModeChange(option.key)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
 
-      <div className="panel-scroll" ref={scrollRef} onScroll={updateArrows}>
-        {loading && visible.length === 0 ? (
-          <div className="status-msg">
-            <span className="loading-spinner" /> Segmente laden…
-          </div>
-        ) : visible.length === 0 ? (
-          <div className="status-msg">
-            Keine Segmente im Sichtbereich. Karte bewegen oder reinzoomen.
-          </div>
-        ) : (
-          visible.map(({ id, seg, difficulty }) => (
-            <div key={id} data-seg-id={id}>
-              <SegmentCard
-                segment={seg}
-                difficulty={difficulty}
-                isActive={Number(id) === activeId}
-                onClick={() => onSelect(Number(id))}
-                genderType={genderType}
-                onRefresh={onRefreshSegment ? () => onRefreshSegment(Number(id)) : undefined}
-              />
-            </div>
-          ))
-        )}
+        <RangeFilter
+          label={mode.label}
+          unit={mode.unit}
+          bounds={metricBounds}
+          value={range}
+          onChange={onRangeChange}
+        />
       </div>
 
-      <button
-        className={`panel-arrow panel-arrow-right ${canRight ? '' : 'panel-arrow-hidden'}`}
-        onClick={() => scrollBy(1)}
-      >&gt;</button>
+      <div className="panel-row">
+        <button
+          className={`panel-arrow panel-arrow-left ${canLeft ? '' : 'panel-arrow-hidden'}`}
+          onClick={() => scrollBy(-1)}
+        >&lt;</button>
+
+        <div className="panel-scroll" ref={scrollRef} onScroll={updateArrows}>
+          {loading && ranked.length === 0 ? (
+            <div className="status-msg">
+              <span className="loading-spinner" /> Segmente laden…
+            </div>
+          ) : ranked.length === 0 ? (
+            <div className="status-msg">
+              Keine Segmente im Sichtbereich. Karte bewegen oder Filter zurücksetzen.
+            </div>
+          ) : (
+            ranked.map(({ id, seg, metrics }) => (
+              <div key={id} data-seg-id={id}>
+                <SegmentCard
+                  segment={seg}
+                  metrics={metrics}
+                  isActive={id === activeId}
+                  onClick={() => onSelect(id)}
+                  genderType={genderType}
+                  sortMode={sortMode}
+                  onRefresh={onRefreshSegment ? () => onRefreshSegment(id) : undefined}
+                />
+              </div>
+            ))
+          )}
+        </div>
+
+        <button
+          className={`panel-arrow panel-arrow-right ${canRight ? '' : 'panel-arrow-hidden'}`}
+          onClick={() => scrollBy(1)}
+        >&gt;</button>
+      </div>
     </div>
   );
 }

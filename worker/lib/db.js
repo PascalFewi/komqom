@@ -1,0 +1,515 @@
+/**
+ * D1 access layer.
+ *
+ * Every SQL statement in the Worker lives here. Two rules the schema encodes:
+ *   - `segments` is shared between athletes (geometry + KOM/QOM belong to the
+ *     segment), so anything personal goes in `athlete_segments`.
+ *   - `activities.efforts_fetched` / `streams_fetched` are work queues. The
+ *     stepped sync is just "drain the queue, N rows per call".
+ */
+
+const now = () => Math.floor(Date.now() / 1000);
+
+/**
+ * D1 rejects very large batches, and one activity can carry dozens of efforts,
+ * so bulk writes are flushed in chunks instead of as one giant statement list.
+ */
+const BATCH_SIZE = 100;
+
+async function runBatched(db, statements) {
+  for (let i = 0; i < statements.length; i += BATCH_SIZE) {
+    await db.batch(statements.slice(i, i + BATCH_SIZE));
+  }
+}
+
+// ─── token → athlete ────────────────────────────────────────────────────────
+
+/**
+ * SHA-256 of the access token. We store the hash, never the token itself, so
+ * the Worker keeps its "your token is forwarded, never stored" promise while
+ * still avoiding a /athlete call on every sync step.
+ */
+export async function hashToken(token) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function getCachedAthleteId(db, token) {
+  const row = await db
+    .prepare('SELECT athlete_id FROM token_athletes WHERE token_hash = ?')
+    .bind(await hashToken(token))
+    .first();
+  return row?.athlete_id ?? null;
+}
+
+export async function cacheAthleteId(db, token, athleteId) {
+  await db
+    .prepare(`INSERT INTO token_athletes (token_hash, athlete_id, seen_at) VALUES (?, ?, ?)
+              ON CONFLICT(token_hash) DO UPDATE SET athlete_id = excluded.athlete_id,
+                                                    seen_at    = excluded.seen_at`)
+    .bind(await hashToken(token), athleteId, now())
+    .run();
+}
+
+/** Access tokens live 6 h; anything older than a day is dead weight. */
+export async function pruneTokenCache(db) {
+  await db.prepare('DELETE FROM token_athletes WHERE seen_at < ?').bind(now() - 86400).run();
+}
+
+// ─── athletes ───────────────────────────────────────────────────────────────
+
+export async function getAthlete(db, athleteId) {
+  return db.prepare('SELECT * FROM athletes WHERE id = ?').bind(athleteId).first();
+}
+
+/**
+ * Upsert the profile fields from GET /athlete without clobbering the fitted
+ * power model (Workstream C) or the sync cursor.
+ */
+export async function upsertAthlete(db, athlete) {
+  await db
+    .prepare(`INSERT INTO athletes (id, sex, weight, ftp) VALUES (?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET sex    = excluded.sex,
+                                            weight = COALESCE(excluded.weight, athletes.weight),
+                                            ftp    = COALESCE(excluded.ftp, athletes.ftp)`)
+    .bind(athlete.id, athlete.sex ?? null, athlete.weight ?? null, athlete.ftp ?? null)
+    .run();
+}
+
+export async function setLastActivitySync(db, athleteId, ts) {
+  await db
+    .prepare('UPDATE athletes SET last_activity_sync = MAX(COALESCE(last_activity_sync, 0), ?) WHERE id = ?')
+    .bind(ts, athleteId)
+    .run();
+}
+
+// ─── activities ─────────────────────────────────────────────────────────────
+
+/**
+ * Insert activity summaries. Existing rows keep their queue flags so a re-listing
+ * never re-queues work that is already done.
+ */
+export async function upsertActivities(db, athleteId, activities) {
+  if (!activities.length) return 0;
+
+  const stmt = db.prepare(`
+    INSERT INTO activities (
+      id, athlete_id, name, start_date, sport_type, distance,
+      elapsed_time, moving_time, athlete_count, trainer, commute,
+      device_watts, average_watts
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name          = excluded.name,
+      start_date    = excluded.start_date,
+      sport_type    = excluded.sport_type,
+      distance      = excluded.distance,
+      elapsed_time  = excluded.elapsed_time,
+      moving_time   = excluded.moving_time,
+      athlete_count = excluded.athlete_count,
+      trainer       = excluded.trainer,
+      commute       = excluded.commute,
+      device_watts  = excluded.device_watts,
+      average_watts = excluded.average_watts`);
+
+  await runBatched(db, activities.map((a) => stmt.bind(
+    a.id,
+    athleteId,
+    a.name ?? null,
+    a.start_date ?? null,
+    a.sport_type ?? null,
+    a.distance ?? null,
+    a.elapsed_time ?? null,
+    a.moving_time ?? null,
+    a.athlete_count ?? null,
+    a.trainer ? 1 : 0,
+    a.commute ? 1 : 0,
+    a.device_watts ? 1 : 0,
+    a.average_watts ?? null,
+  )));
+
+  return activities.length;
+}
+
+export async function pendingEffortActivities(db, athleteId, limit) {
+  const { results } = await db
+    .prepare(`SELECT id FROM activities
+              WHERE athlete_id = ? AND efforts_fetched = 0
+              ORDER BY start_date DESC
+              LIMIT ?`)
+    .bind(athleteId, limit)
+    .all();
+  return results.map((r) => r.id);
+}
+
+/** Newest ride we have stored — the cursor for the next incremental listing. */
+export async function maxActivityStartDate(db, athleteId) {
+  const row = await db
+    .prepare('SELECT MAX(start_date) AS newest FROM activities WHERE athlete_id = ?')
+    .bind(athleteId)
+    .first();
+  return row?.newest ?? null;
+}
+
+export async function markEffortsFetched(db, activityIds) {
+  if (!activityIds.length) return;
+  const stmt = db.prepare('UPDATE activities SET efforts_fetched = 1 WHERE id = ?');
+  await runBatched(db, activityIds.map((id) => stmt.bind(id)));
+}
+
+// ─── segment efforts ────────────────────────────────────────────────────────
+
+export async function upsertSegmentEfforts(db, athleteId, efforts) {
+  if (!efforts.length) return 0;
+
+  const stmt = db.prepare(`
+    INSERT INTO segment_efforts (
+      id, athlete_id, segment_id, activity_id, start_date,
+      elapsed_time, moving_time, average_watts, device_watts, kom_rank, pr_rank
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      elapsed_time  = excluded.elapsed_time,
+      moving_time   = excluded.moving_time,
+      average_watts = excluded.average_watts,
+      device_watts  = excluded.device_watts,
+      kom_rank      = excluded.kom_rank,
+      pr_rank       = excluded.pr_rank`);
+
+  await runBatched(db, efforts.map((e) => stmt.bind(
+    e.id,
+    athleteId,
+    e.segment_id,
+    e.activity_id,
+    e.start_date ?? null,
+    e.elapsed_time ?? null,
+    e.moving_time ?? null,
+    e.average_watts ?? null,
+    e.device_watts ? 1 : 0,
+    e.kom_rank ?? null,
+    e.pr_rank ?? null,
+  )));
+
+  return efforts.length;
+}
+
+// ─── segments ───────────────────────────────────────────────────────────────
+
+/**
+ * Seed segment rows from the summaries embedded in segment efforts.
+ * Deliberately does not touch polyline, KOM/QOM, extracted_at or detail_fetched:
+ * those only come from GET /segments/{id}, and an already-detailed row must not
+ * be downgraded by a later effort summary.
+ */
+export async function seedSegments(db, summaries) {
+  if (!summaries.length) return 0;
+
+  const stmt = db.prepare(`
+    INSERT INTO segments (
+      id, name, distance, avg_grade, elev_difference,
+      start_lat, start_lng, end_lat, end_lng, surface, activity_type, detail_fetched
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    ON CONFLICT(id) DO UPDATE SET
+      name            = excluded.name,
+      distance        = COALESCE(excluded.distance, segments.distance),
+      avg_grade       = COALESCE(excluded.avg_grade, segments.avg_grade),
+      elev_difference = COALESCE(excluded.elev_difference, segments.elev_difference),
+      start_lat       = COALESCE(excluded.start_lat, segments.start_lat),
+      start_lng       = COALESCE(excluded.start_lng, segments.start_lng),
+      end_lat         = COALESCE(excluded.end_lat, segments.end_lat),
+      end_lng         = COALESCE(excluded.end_lng, segments.end_lng),
+      activity_type   = COALESCE(excluded.activity_type, segments.activity_type)`);
+
+  await runBatched(db, summaries.map((s) => stmt.bind(
+    s.id, s.name, s.distance, s.avg_grade, s.elev_difference,
+    s.start_lat, s.start_lng, s.end_lat, s.end_lng, s.surface, s.activity_type,
+  )));
+
+  return summaries.length;
+}
+
+/** Full detail from GET /segments/{id}. Sets detail_fetched = 1. */
+export async function upsertSegmentDetail(db, segment) {
+  await db
+    .prepare(`
+      INSERT INTO segments (
+        id, name, distance, avg_grade, elev_difference,
+        start_lat, start_lng, end_lat, end_lng,
+        points, surface, total_elevation_gain,
+        kom_time, qom_time, star_count, strava_href, extracted_at,
+        activity_type, detail_fetched
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      ON CONFLICT(id) DO UPDATE SET
+        name                 = excluded.name,
+        distance             = excluded.distance,
+        avg_grade            = excluded.avg_grade,
+        elev_difference      = excluded.elev_difference,
+        start_lat            = excluded.start_lat,
+        start_lng            = excluded.start_lng,
+        end_lat              = excluded.end_lat,
+        end_lng              = excluded.end_lng,
+        points               = excluded.points,
+        surface              = excluded.surface,
+        total_elevation_gain = excluded.total_elevation_gain,
+        kom_time             = excluded.kom_time,
+        qom_time             = excluded.qom_time,
+        star_count           = excluded.star_count,
+        strava_href          = excluded.strava_href,
+        extracted_at         = excluded.extracted_at,
+        activity_type        = COALESCE(excluded.activity_type, segments.activity_type),
+        detail_fetched       = 1`)
+    .bind(
+      segment.id, segment.name, segment.distance, segment.avg_grade, segment.elev_difference,
+      segment.start_lat, segment.start_lng, segment.end_lat, segment.end_lng,
+      segment.points, segment.surface, segment.total_elevation_gain,
+      segment.kom_time, segment.qom_time, segment.star_count, segment.strava_href,
+      segment.extracted_at, segment.activity_type ?? null,
+    )
+    .run();
+}
+
+export async function getSegment(db, segmentId) {
+  return db.prepare('SELECT * FROM segments WHERE id = ?').bind(segmentId).first();
+}
+
+/**
+ * detail_fetched = -1 means "Strava will not give us this one" (deleted, or
+ * private to another athlete). It leaves the pending queue without ever being
+ * mistaken for a complete row.
+ */
+export async function markSegmentUnavailable(db, segmentId) {
+  await db.prepare('UPDATE segments SET detail_fetched = -1 WHERE id = ?').bind(segmentId).run();
+}
+
+/** Segments this athlete has ridden that still lack polyline / KOM data. */
+export async function pendingDetailSegments(db, athleteId, limit) {
+  const { results } = await db
+    .prepare(`SELECT s.id
+              FROM segments s
+              WHERE s.detail_fetched = 0
+                AND EXISTS (SELECT 1 FROM segment_efforts e
+                            WHERE e.segment_id = s.id AND e.athlete_id = ?)
+              LIMIT ?`)
+    .bind(athleteId, limit)
+    .all();
+  return results.map((r) => r.id);
+}
+
+/**
+ * Segments that have full detail but no elevation profile yet.
+ *
+ * `profile_fetched_at` is set even when the fetch fails, so a segment whose
+ * streams Strava will not serve is asked about once, not on every sync.
+ */
+export async function pendingProfileSegments(db, athleteId, limit) {
+  const { results } = await db
+    .prepare(`SELECT s.id, s.total_elevation_gain
+              FROM segments s
+              WHERE s.detail_fetched = 1
+                AND s.profile_fetched_at IS NULL
+                AND EXISTS (SELECT 1 FROM segment_efforts e
+                            WHERE e.segment_id = s.id AND e.athlete_id = ?)
+              LIMIT ?`)
+    .bind(athleteId, limit)
+    .all();
+  return results;
+}
+
+export async function upsertSegmentProfile(db, segmentId, { profileJson, status }) {
+  await db
+    .prepare(`UPDATE segments
+              SET profile_json = ?, profile_status = ?, profile_fetched_at = ?
+              WHERE id = ?`)
+    .bind(profileJson ?? null, status, now(), segmentId)
+    .run();
+}
+
+// ─── athlete_segments ───────────────────────────────────────────────────────
+
+export async function upsertAthleteSegment(db, athleteId, segmentId, stats) {
+  await db
+    .prepare(`INSERT INTO athlete_segments (athlete_id, segment_id, pr_elapsed_time, effort_count, starred, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?)
+              ON CONFLICT(athlete_id, segment_id) DO UPDATE SET
+                pr_elapsed_time = COALESCE(excluded.pr_elapsed_time, athlete_segments.pr_elapsed_time),
+                effort_count    = COALESCE(excluded.effort_count, athlete_segments.effort_count),
+                starred         = COALESCE(excluded.starred, athlete_segments.starred),
+                updated_at      = excluded.updated_at`)
+    .bind(
+      athleteId, segmentId,
+      stats.pr_elapsed_time ?? null,
+      stats.effort_count ?? null,
+      stats.starred == null ? null : (stats.starred ? 1 : 0),
+      now(),
+    )
+    .run();
+}
+
+// ─── power model (Workstream C) ─────────────────────────────────────────────
+
+/**
+ * Rides whose watts stream we still need.
+ *
+ * Only rides with a real power meter: device_watts = 0 means Strava estimated
+ * the power from speed and elevation, which is exactly the calculation we are
+ * trying to calibrate — feeding it back in would be circular.
+ */
+export async function pendingStreamActivities(db, athleteId, { since, limit }) {
+  const { results } = await db
+    .prepare(`SELECT id, start_date FROM activities
+              WHERE athlete_id = ? AND device_watts = 1 AND streams_fetched = 0
+                AND start_date >= ?
+              ORDER BY start_date DESC
+              LIMIT ?`)
+    .bind(athleteId, since, limit)
+    .all();
+  return results;
+}
+
+export async function markStreamsFetched(db, activityIds) {
+  if (!activityIds.length) return;
+  const stmt = db.prepare('UPDATE activities SET streams_fetched = 1 WHERE id = ?');
+  await runBatched(db, activityIds.map((id) => stmt.bind(id)));
+}
+
+export async function upsertActivityMmp(db, athleteId, activityId, startDate, mmp) {
+  await db
+    .prepare(`INSERT INTO activity_mmp (activity_id, athlete_id, start_date, mmp_json, computed_at)
+              VALUES (?, ?, ?, ?, ?)
+              ON CONFLICT(activity_id) DO UPDATE SET
+                mmp_json    = excluded.mmp_json,
+                start_date  = excluded.start_date,
+                computed_at = excluded.computed_at`)
+    .bind(activityId, athleteId, startDate ?? null, JSON.stringify(mmp), now())
+    .run();
+}
+
+/** Per-activity MMP curves inside the model window. */
+export async function listActivityMmp(db, athleteId, since) {
+  const { results } = await db
+    .prepare(`SELECT activity_id, start_date, mmp_json
+              FROM activity_mmp
+              WHERE athlete_id = ? AND start_date >= ?`)
+    .bind(athleteId, since)
+    .all();
+
+  return results.map((r) => ({
+    activityId: r.activity_id,
+    startDate: r.start_date,
+    mmp: safeParse(r.mmp_json),
+  }));
+}
+
+function safeParse(json) {
+  try { return json ? JSON.parse(json) : {}; } catch { return {}; }
+}
+
+/**
+ * Efforts usable as power estimates for an athlete without a power meter.
+ *
+ * The rules exist to isolate efforts where gravity dominates and nothing else
+ * explains the time: a solo rider (no draft), on a real climb (grade ≥ 3 %),
+ * who did not stop (elapsed ≈ moving), outdoors (a trainer has no gravity).
+ */
+export async function listEstimationEfforts(db, athleteId, { since, minGrade = 3, limit = 500 }) {
+  const { results } = await db
+    .prepare(`SELECT e.segment_id, e.elapsed_time, e.start_date, e.activity_id
+              FROM segment_efforts e
+              JOIN activities a ON a.id = e.activity_id
+              JOIN segments  s ON s.id = e.segment_id
+              WHERE e.athlete_id = ?
+                AND e.start_date >= ?
+                AND e.elapsed_time > 0
+                AND (e.elapsed_time - COALESCE(e.moving_time, e.elapsed_time)) <= 3
+                AND COALESCE(a.athlete_count, 1) = 1
+                AND COALESCE(a.trainer, 0) = 0
+                AND s.avg_grade >= ?
+                AND s.detail_fetched = 1
+              ORDER BY e.start_date DESC
+              LIMIT ?`)
+    .bind(athleteId, since, minGrade, limit)
+    .all();
+  return results;
+}
+
+/** Persist a fitted model. Values are stored per kilogram, like the reference. */
+export async function saveAthleteModel(db, athleteId, { cp, wPrime, pMax, source, confidence }) {
+  await db
+    .prepare(`UPDATE athletes
+              SET cp = ?, w_prime = ?, p_max = ?,
+                  model_source = ?, model_confidence = ?, model_fitted_at = ?
+              WHERE id = ?`)
+    .bind(cp, wPrime, pMax, source, JSON.stringify(confidence ?? {}), now(), athleteId)
+    .run();
+}
+
+// ─── read models ────────────────────────────────────────────────────────────
+
+// Sentinel for "no time" inside the MIN() below — SQLite MIN(a, b) returns NULL
+// if either argument is NULL, so the two sources are coalesced first.
+const NO_TIME = 2147483647;
+
+/**
+ * Every segment the athlete has ridden, with their best time.
+ *
+ * pb_elapsed_time is the better of two sources: the fastest synced effort, and
+ * athlete_segment_stats.pr_elapsed_time from the segment detail — the latter
+ * also covers efforts from before the synced activity window.
+ */
+export async function listAthleteSegments(db, athleteId) {
+  const { results } = await db
+    .prepare(`
+      SELECT s.*,
+             e.effort_count,
+             e.last_effort_date,
+             e.best_kom_rank,
+             MIN(COALESCE(e.best_effort_time, ?),
+                 COALESCE(a.pr_elapsed_time, ?)) AS pb_elapsed_time
+      FROM segments s
+      JOIN (
+        SELECT segment_id,
+               MIN(elapsed_time) AS best_effort_time,
+               COUNT(*)          AS effort_count,
+               MAX(start_date)   AS last_effort_date,
+               MIN(kom_rank)     AS best_kom_rank
+        FROM segment_efforts
+        WHERE athlete_id = ?
+        GROUP BY segment_id
+      ) e ON e.segment_id = s.id
+      LEFT JOIN athlete_segments a
+        ON a.segment_id = s.id AND a.athlete_id = ?
+      WHERE s.detail_fetched = 1`)
+    .bind(NO_TIME, NO_TIME, athleteId, athleteId)
+    .all();
+
+  return results.map((r) => ({
+    ...r,
+    pb_elapsed_time: r.pb_elapsed_time === NO_TIME ? null : r.pb_elapsed_time,
+  }));
+}
+
+/**
+ * Progress numbers for the sync UI.
+ *
+ * `streamsSince` bounds the power-model queue: streams are only fetched inside
+ * the model window, so counting older rides would show work that never happens.
+ */
+export async function syncCounts(db, athleteId, streamsSince = 0) {
+  return db
+    .prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM activities WHERE athlete_id = ?1)                         AS activities,
+        (SELECT COUNT(*) FROM activities WHERE athlete_id = ?1 AND efforts_fetched = 0) AS efforts_pending,
+        (SELECT COUNT(DISTINCT segment_id) FROM segment_efforts WHERE athlete_id = ?1)  AS segments,
+        (SELECT COUNT(*) FROM segments s
+           WHERE s.detail_fetched = 0
+             AND EXISTS (SELECT 1 FROM segment_efforts e
+                         WHERE e.segment_id = s.id AND e.athlete_id = ?1))              AS segments_pending,
+        (SELECT COUNT(*) FROM segments s
+           WHERE s.detail_fetched = 1 AND s.profile_fetched_at IS NULL
+             AND EXISTS (SELECT 1 FROM segment_efforts e
+                         WHERE e.segment_id = s.id AND e.athlete_id = ?1))              AS profiles_pending,
+        (SELECT COUNT(*) FROM activities
+           WHERE athlete_id = ?1 AND device_watts = 1 AND streams_fetched = 0
+             AND start_date >= ?2)                                                      AS streams_pending`)
+    .bind(athleteId, streamsSince)
+    .first();
+}

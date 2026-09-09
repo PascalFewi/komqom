@@ -1,102 +1,97 @@
-import { useState, useCallback, useRef } from 'react';
-import { exploreSegments } from '../lib/strava.js';
-import { getSegmentDetail, refreshSegment } from '../lib/api.js';
+import { useState, useCallback } from 'react';
+import { getSegments, refreshSegment } from '../lib/api.js';
 
 /**
- * Build a user-facing message for a 429, distinguishing Strava's
- * 15-minute limit (resets every :00/:15/:30/:45) from the daily limit
- * (resets at midnight UTC). Falls back to a generic message when the
- * rate-limit headers were missing.
+ * Manages segment state: loading from the Worker, storing, selecting.
+ *
+ * Segments used to be discovered per map view via /segments/explore. That
+ * endpoint is Extended-Access-only since 2026-09-01, so the set of segments is
+ * now "everything this athlete has ridden", loaded once from the Worker's D1
+ * cache. It is a few hundred rows at most, so filtering to the visible map area
+ * happens client-side (see SegmentPanel) instead of by re-querying.
  */
-function rateLimitMessage(rateLimit) {
-  if (rateLimit?.dailyExceeded) {
+
+/**
+ * Build a user-facing message for a rate limit. The Worker tells us how many
+ * seconds to wait; the 15-minute window resets on the quarter hour and the
+ * daily one at midnight UTC, so anything over an hour is the daily limit.
+ */
+function rateLimitMessage(retryAfter) {
+  if (!retryAfter) return 'Rate Limit erreicht. Bitte ein paar Minuten warten. Danke Strava';
+
+  if (retryAfter > 3600) {
     return 'Tägliches API-Limit erreicht. Zurückgesetzt um Mitternacht UTC. Danke Strava';
   }
-  if (rateLimit?.fifteenMinExceeded) {
-    const now = new Date();
-    const reset = new Date(now);
-    reset.setMinutes(Math.ceil((now.getMinutes() + 1) / 15) * 15, 0, 0);
-    const hhmm = reset.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    return `15-Minuten API-Limit erreicht. Zurückgesetzt um ${hhmm}. Danke Strava`;
-  }
-  return 'Rate Limit erreicht. Bitte ein paar Minuten warten. Danke Strava';
+
+  const reset = new Date(Date.now() + retryAfter * 1000);
+  const hhmm = reset.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `15-Minuten API-Limit erreicht. Zurückgesetzt um ${hhmm}. Danke Strava`;
 }
 
 /**
- * Manages segment state: loading from API, storing, selecting.
- *
- * Key change: uses getValidToken() before every API call,
- * which automatically refreshes expired tokens.
+ * A D1 segment row → the shape the map and cards already expect.
+ * `details` is the row itself: it carries kom_time, qom_time, star_count and
+ * the athlete's pb_elapsed_time.
  */
+function toSegmentEntry(row) {
+  return {
+    data: {
+      id: row.id,
+      name: row.name,
+      distance: row.distance,
+      avg_grade: row.avg_grade,
+      elev_difference: row.elev_difference,
+      points: row.points,
+      start_latlng: [row.start_lat, row.start_lng],
+      end_latlng: [row.end_lat, row.end_lng],
+    },
+    details: row,
+    surface: row.surface,
+  };
+}
+
+/** A segment we cannot draw is a segment we cannot show. */
+function isDrawable(row) {
+  return !!row.points && row.start_lat != null && row.start_lng != null;
+}
+
 export function useSegments(getValidToken) {
   const [segments, setSegments] = useState({});
   const [activeId, setActiveId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const detailsFetched = useRef(new Set());
+  /** Load every segment the athlete has ridden. */
+  const load = useCallback(async () => {
+    const token = await getValidToken();
+    if (!token) return;
 
-  const loadForBounds = useCallback(
-    async (bounds) => {
-      const token = await getValidToken();
-      if (!token) return;
+    setLoading(true);
+    setError(null);
 
-      setLoading(true);
-      setError(null);
-
-      try {
-        const newSegments = await exploreSegments(token, { bounds });
-
-        setSegments((prev) => {
-          const updated = { ...prev };
-          let hasNew = false;
-
-          for (const seg of newSegments) {
-            if (!updated[seg.id]) {
-              const { surface, ...data } = seg;
-              updated[seg.id] = { data, details: null, surface };
-              hasNew = true;
-
-              if (!detailsFetched.current.has(seg.id)) {
-                detailsFetched.current.add(seg.id);
-                loadDetails(seg.id);
-              }
-            }
-          }
-
-          return hasNew ? updated : prev;
-        });
-      } catch (err) {
-        if (err.status === 401) {
-          // Token was invalid despite refresh attempt — will be caught on next cycle
-          setError('Token abgelaufen. Bitte neu verbinden.');
-        } else if (err.status === 429) {
-          setError(rateLimitMessage(err.rateLimit));
-        } else {
-          setError('Fehler beim Laden der Segmente.');
-        }
-        console.error('Segment load error:', err);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [getValidToken]
-  );
-
-  async function loadDetails(segmentId) {
     try {
-      const token = await getValidToken();
-      if (!token) return;
+      const { segments: rows } = await getSegments(token);
 
-      const details = await getSegmentDetail(token, segmentId);
-      setSegments((prev) => {
-        if (!prev[segmentId]) return prev;
-        return { ...prev, [segmentId]: { ...prev[segmentId], details } };
-      });
+      const next = {};
+      for (const row of rows) {
+        if (isDrawable(row)) next[row.id] = toSegmentEntry(row);
+      }
+      setSegments(next);
     } catch (err) {
-      console.warn(`Failed to load details for segment ${segmentId}`);
+      if (err.status === 401) {
+        setError('Token abgelaufen. Bitte neu verbinden.');
+      } else if (err.status === 403 && err.code === 'scope_required') {
+        setError('Neue Berechtigungen nötig. Bitte abmelden und neu verbinden.');
+      } else if (err.status === 429) {
+        setError(rateLimitMessage(err.retryAfter));
+      } else {
+        setError('Fehler beim Laden der Segmente.');
+      }
+      console.error('Segment load error:', err);
+    } finally {
+      setLoading(false);
     }
-  }
+  }, [getValidToken]);
 
   const refreshDetail = useCallback(async (segmentId) => {
     const token = await getValidToken();
@@ -106,7 +101,15 @@ export function useSegments(getValidToken) {
       if (details.refreshAllowed === false) return;
       setSegments((prev) => {
         if (!prev[segmentId]) return prev;
-        return { ...prev, [segmentId]: { ...prev[segmentId], details } };
+        // Keep the athlete-specific fields (pb_elapsed_time, effort_count) —
+        // the refresh endpoint returns segment data only.
+        return {
+          ...prev,
+          [segmentId]: {
+            ...prev[segmentId],
+            details: { ...prev[segmentId].details, ...details },
+          },
+        };
       });
     } catch (err) {
       console.warn(`Failed to refresh segment ${segmentId}:`, err);
@@ -116,7 +119,6 @@ export function useSegments(getValidToken) {
   const clearAll = useCallback(() => {
     setSegments({});
     setActiveId(null);
-    detailsFetched.current.clear();
   }, []);
 
   return {
@@ -125,7 +127,7 @@ export function useSegments(getValidToken) {
     setActiveId,
     loading,
     error,
-    loadForBounds,
+    load,
     refreshDetail,
     clearAll,
   };
