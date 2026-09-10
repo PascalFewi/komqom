@@ -180,16 +180,16 @@ npm install -g wrangler
 npx wrangler login
 
 # Create the D1 database
-npx wrangler d1 create komqom-segments
+npx wrangler d1 create segments
 # → copy the database_id into worker/wrangler.toml
 
 # Fresh database: create every table
-npx wrangler d1 execute komqom-segments --remote --file=schema.sql
+npx wrangler d1 execute segments --remote --file=schema.sql
 
 # Existing database: apply the additive migrations instead (keeps cached segments)
-npx wrangler d1 execute komqom-segments --remote --file=migrations/001_activity_sync.sql
-npx wrangler d1 execute komqom-segments --remote --file=migrations/002_segment_profiles.sql
-npx wrangler d1 execute komqom-segments --remote --file=migrations/003_power_model.sql
+npx wrangler d1 execute segments --remote --file=migrations/001_activity_sync.sql
+npx wrangler d1 execute segments --remote --file=migrations/002_segment_profiles.sql
+npx wrangler d1 execute segments --remote --file=migrations/003_power_model.sql
 
 # Set secrets
 npx wrangler secret put STRAVA_CLIENT_ID
