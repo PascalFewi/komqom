@@ -207,10 +207,11 @@ export async function seedSegments(db, summaries) {
   const stmt = db.prepare(`
     INSERT INTO segments (
       id, name, distance, avg_grade, elev_difference,
-      start_lat, start_lng, end_lat, end_lng, surface, activity_type, detail_fetched
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      start_lat, start_lng, end_lat, end_lng, surface, activity_type,
+      extracted_at, detail_fetched
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
     ON CONFLICT(id) DO UPDATE SET
-      name            = excluded.name,
+      name            = COALESCE(NULLIF(excluded.name, ''), segments.name),
       distance        = COALESCE(excluded.distance, segments.distance),
       avg_grade       = COALESCE(excluded.avg_grade, segments.avg_grade),
       elev_difference = COALESCE(excluded.elev_difference, segments.elev_difference),
@@ -221,7 +222,9 @@ export async function seedSegments(db, summaries) {
       activity_type   = COALESCE(excluded.activity_type, segments.activity_type)`);
 
   await runBatched(db, summaries.map((s) => stmt.bind(
-    s.id, s.name, s.distance, s.avg_grade, s.elev_difference,
+    // name and extracted_at are NOT NULL in the table. A seed has no detail
+    // fetch yet, so extracted_at is 0 ("never") until GET /segments/{id} runs.
+    s.id, s.name ?? '', s.distance, s.avg_grade, s.elev_difference,
     s.start_lat, s.start_lng, s.end_lat, s.end_lng, s.surface, s.activity_type,
   )));
 

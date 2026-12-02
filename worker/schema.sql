@@ -11,7 +11,7 @@
 
 CREATE TABLE IF NOT EXISTS segments (
   id                   INTEGER PRIMARY KEY,
-  name                 TEXT,
+  name                 TEXT NOT NULL,  -- NOT NULL as in the production table
   distance             REAL,           -- meters
   avg_grade            REAL,           -- percent
   elev_difference      REAL,           -- meters (elevation_high - elevation_low)
@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS segments (
   qom_time             TEXT,           -- "6:11"  (xoms.qom)
   star_count           INTEGER,
   strava_href          TEXT,
-  extracted_at         INTEGER,        -- epoch seconds of last detail fetch
+  extracted_at         INTEGER NOT NULL, -- epoch seconds of last detail fetch; 0 = never (seed only)
   activity_type        TEXT,           -- 'Ride' | 'Run' … from the effort summary
   detail_fetched       INTEGER DEFAULT 0, -- 0 = seeded from an effort summary only
 

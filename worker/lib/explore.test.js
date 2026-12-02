@@ -87,6 +87,36 @@ describe('bounding box on stored segments', () => {
   });
 });
 
+describe('seedSegments', () => {
+  // The production table has NOT NULL on name and extracted_at. A seed that
+  // left them out failed every efforts batch, so no effort was ever stored.
+  it('stores an effort summary that has no name and no detail fetch yet', async () => {
+    const { seedSegments } = await import('./db.js');
+    await seedSegments(db, [{ id: 77, name: null, distance: 1200 }].map((s) => ({
+      avg_grade: null, elev_difference: null, start_lat: null, start_lng: null,
+      end_lat: null, end_lng: null, surface: null, activity_type: 'Ride', ...s,
+    })));
+
+    const row = db.sqlite.prepare('SELECT * FROM segments WHERE id = 77').get();
+    expect(row.detail_fetched).toBe(0);
+    expect(row.extracted_at).toBe(0);
+  });
+
+  it('does not blank the name of a segment that already has one', async () => {
+    const { seedSegments } = await import('./db.js');
+    await addSegment(db, 10, [[47.20, 8.50], [47.30, 8.70]]);
+    await seedSegments(db, [{
+      id: 10, name: null, distance: 2000, avg_grade: null, elev_difference: null,
+      start_lat: null, start_lng: null, end_lat: null, end_lng: null,
+      surface: null, activity_type: null,
+    }]);
+
+    const row = db.sqlite.prepare('SELECT * FROM segments WHERE id = 10').get();
+    expect(row.name).toBe('Segment 10');
+    expect(row.detail_fetched).toBe(1);
+  });
+});
+
 describe('exploreSegments', () => {
   it('finds segments that overlap the view, including partly', async () => {
     await addSegment(db, 10, [[47.20, 8.50], [47.30, 8.70]]);   // inside
