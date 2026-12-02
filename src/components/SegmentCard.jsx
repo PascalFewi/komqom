@@ -36,6 +36,10 @@ function fallbackText(fallback) {
   }
 }
 
+const NEEDS_PROFILE_HINT =
+  'Auf flachen, welligen oder abfallenden Segmenten ist die Rechnung mit der ' +
+  'Durchschnittssteigung zu ungenau. Der Score erscheint, sobald das Höhenprofil geladen ist.';
+
 const IMPLAUSIBLE_HINT =
   'Keine realistische Leistung erklärt diese Zeit — vermutlich ein GPS-Fehler ' +
   'oder eine Fahrt mit Motor.';
@@ -148,6 +152,12 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
       {isValid && method === 'average-grade' && (
         <div className="seg-method-note" title={POWER_METHOD_HINT[method]}>
           Ø Durchschnittssteigung · {fallbackText(fallback)}
+        </div>
+      )}
+
+      {note === 'needs-profile' && (
+        <div className="seg-method-note" title={NEEDS_PROFILE_HINT}>
+          Kein Score ohne Höhenprofil · {fallbackText(fallback)}
         </div>
       )}
 

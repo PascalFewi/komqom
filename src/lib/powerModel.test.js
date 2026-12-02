@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { simulateTime, requiredPower, steadyStateSpeed, DEFAULT_PARAMS } from './powerModel.js';
-import { calculateSegmentDifficulty } from './segmentDifficulty.js';
+import { calculateRequiredW } from './segmentDifficulty.js';
 
 // Rider used throughout: 75 kg on an 8 kg road bike, the app's Road profile.
 const RIDER_MASS = 75;
@@ -17,13 +17,7 @@ function uniform(length, grade, ds = 10) {
  * Returns the required rider power in watts.
  */
 function closedFormPower(distance, elevation, seconds) {
-  return calculateSegmentDifficulty({
-    distance,
-    elevation,
-    komTime: String(Math.round(seconds)),
-    riderMass: RIDER_MASS,
-    profilePhysics: BIKE,
-  }).komPower;
+  return calculateRequiredW(distance, elevation, Math.round(seconds), RIDER_MASS, BIKE).P_total;
 }
 
 const relativeDiff = (a, b) => Math.abs(a - b) / b;

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
-  calculateSegmentDifficulty, getSegmentDifficulty, clearPowerCache, parseKomTime,
+  calculateSegmentDifficulty, getSegmentDifficulty, clearPowerCache, parseKomTime, calculateRequiredW,
 } from './segmentDifficulty.js';
 import { encodeProfile, buildProfile } from './segmentProfile.js';
 
@@ -72,14 +72,19 @@ describe('choice of power model', () => {
     const rolling = [...uniform(2000, 0.05), ...uniform(2000, -0.05)];
 
     const shared = { ...base, distance: 4000, elevation: 0, komTime: '8:00' };
-    const formula = calculateSegmentDifficulty(shared);
+    const formulaWkg = calculateRequiredW(4000, 0, 480, base.riderMass, base.profilePhysics ?? { CdA: 0.32, bikeMass: 8, Crr: 0.004 }).P_totalWkg;
     const simulated = calculateSegmentDifficulty({
       ...shared,
       profileJson: encodeProfile(rolling),
       cacheKey: 'seg-3|road|paved',
     });
 
-    expect(simulated.difficultyScore).toBeGreaterThan(formula.difficultyScore);
+    expect(simulated.komPowerWKg).toBeGreaterThan(formulaWkg);
+
+    // Which is why, without the profile, such a segment gets no score at all.
+    const withoutProfile = calculateSegmentDifficulty(shared);
+    expect(withoutProfile.isValid).toBe(false);
+    expect(withoutProfile.note).toBe('needs-profile');
   });
 
   it('flags a time no plausible power explains', () => {
@@ -181,5 +186,40 @@ describe('getSegmentDifficulty', () => {
     expect(mtb.komPower).toBeGreaterThan(road.komPower);
     // A heavier rider needs more watts for the same time, too.
     expect(heavier.komPower).toBeGreaterThan(road.komPower);
+  });
+});
+
+describe('no score without a profile, unless it is a steady climb', () => {
+  const downhill = {
+    // "Ettingen to Therwil Downhill": 2 km, −1.1 %, 22 m between high and low point.
+    distance: 1999, elevation: 22, avgGrade: -1.1, komTime: '2:14', riderMass: 75,
+  };
+
+  it('does not score a descent as if it were a climb', () => {
+    const result = calculateSegmentDifficulty(downhill);
+
+    expect(result.isValid).toBe(false);
+    expect(result.difficultyScore).toBe(null);
+    expect(result.note).toBe('needs-profile');
+    expect(result.fallback.code).toBe('pending');
+  });
+
+  it('does not score a flat segment from its average grade either', () => {
+    expect(calculateSegmentDifficulty({ ...downhill, avgGrade: 1.5, elevation: 30 }).isValid).toBe(false);
+  });
+
+  it('still scores a steady climb from its average grade', () => {
+    const climb = calculateSegmentDifficulty({ distance: 3000, elevation: 180, avgGrade: 6, komTime: '9:00', riderMass: 75 });
+
+    expect(climb.isValid).toBe(true);
+    expect(climb.method).toBe('average-grade');
+  });
+
+  it('scores the descent once the profile is there', () => {
+    const profile = encodeProfile(uniform(1999, -0.011));
+    const result = calculateSegmentDifficulty({ ...downhill, profileJson: profile, cacheKey: 'downhill|road|paved' });
+
+    expect(result.method).toBe('profile');
+    expect(result.note).toBe(null);
   });
 });

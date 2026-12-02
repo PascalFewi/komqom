@@ -247,6 +247,7 @@ export function calculateSegmentDifficulty({
   profilePhysics = DEFAULT_PROFILE_PHYSICS,
   profileJson = null,
   profileStatus = null,
+  avgGrade = null,
   cacheKey = null,
   model = null,
 }) {
@@ -310,6 +311,23 @@ export function calculateSegmentDifficulty({
   }
 
   // ── Fallback: the closed form at average grade ─────────────────────
+  // Only trusted on a steady climb, where it agrees with the simulation to
+  // within a few percent. On flat, rolling or descending segments it is
+  // systematically wrong — descents "give energy back", drag is averaged away
+  // — so those get no score at all until their profile arrives. A wrong
+  // number ranked confidently is worse than an honest gap.
+  //
+  // The grade is Strava's signed average grade: `elevation` is high minus low
+  // point and always positive, which once scored a downhill as a climb.
+  const grade = avgGrade ?? (elevation / distance) * 100;
+  if (!(grade >= MIN_FALLBACK_GRADE)) {
+    return {
+      ...defaultResult,
+      note: 'needs-profile',
+      fallback: fallbackReason(profileStatus, Boolean(profileJson)),
+    };
+  }
+
   const { P_totalWkg } = calculateRequiredW(distance, elevation, komSeconds, riderMass, profilePhysics);
 
   return {
@@ -319,6 +337,9 @@ export function calculateSegmentDifficulty({
     fallback: fallbackReason(profileStatus, Boolean(profileJson)),
   };
 }
+
+/** Percent. Below this the average-grade formula is not trusted. */
+export const MIN_FALLBACK_GRADE = 3;
 
 export function getSegmentDifficulty(segment, riderMass, genderType = 'king', bikeProfile = 'road', model = null) {
   const { data, details, surface } = segment;
@@ -337,6 +358,7 @@ export function getSegmentDifficulty(segment, riderMass, genderType = 'king', bi
     profilePhysics,
     profileJson: details?.profile_json,
     profileStatus: details?.profile_status,
+    avgGrade: details?.avg_grade ?? data?.avg_grade ?? null,
     cacheKey: `${details?.id ?? data?.id}|${bikeProfile}|${surface}`,
     model,
   });
@@ -346,4 +368,10 @@ export function getSegmentDifficulty(segment, riderMass, genderType = 'king', bi
 // ADDITIONAL EXPORTS
 // ============================================================================
 
-export { parseKomTime, referencePower, getDifficultyClass, DIFFICULTY_CLASSES, CP_MODEL };
+// calculateRequiredW is the raw average-grade formula, exported for the tests
+// that compare it with the simulation — including on terrain where the app
+// itself no longer trusts it.
+export {
+  parseKomTime, referencePower, getDifficultyClass, DIFFICULTY_CLASSES, CP_MODEL,
+  calculateRequiredW,
+};

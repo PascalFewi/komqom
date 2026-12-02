@@ -43,7 +43,7 @@ This replaces an earlier shortcut, which plugged the *average* grade and *averag
 
 On rolling terrain the two disagree by 20 % or more. On a constant climb they agree within 2 %, which [`powerModel.test.js`](src/lib/powerModel.test.js) checks.
 
-The elevation profile comes from Strava's altitude stream for the segment. It is smoothed over about 40 m, because raw barometric altitude is too jittery for point-to-point grade. It is then checked against the segment's own elevation gain and rejected if the two differ by more than 15 %. Without a usable profile the app falls back to the average-grade formula, marks the card with **Ø**, and says why.
+The elevation profile comes from Strava's altitude stream for the segment. It is smoothed over about 40 m, because raw barometric altitude is too jittery for point-to-point grade. It is then checked against the segment's own elevation gain and rejected if the two differ by more than 15 %. Without a usable profile, a steady climb (average grade of 3 % or more) falls back to the average-grade formula, marked **Ø** on the card with the reason. Flat, rolling and descending segments get no score until their profile arrives, because there the formula is systematically wrong.
 
 Physics constants:
 
