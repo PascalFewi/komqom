@@ -299,13 +299,36 @@ export async function markSegmentUnavailable(db, segmentId) {
 }
 
 /** Segments this athlete has ridden that still lack polyline / KOM data. */
+/**
+ * The athlete's segments still missing a step, most important first.
+ *
+ * A first sync of a long history runs for days against Strava's daily limit,
+ * so the order matters: favourites, then the segments ridden most often, then
+ * the most recently ridden. The efforts are aggregated once in a join — a
+ * correlated COUNT per segment made SQLite walk all of the athlete's efforts
+ * for every candidate (39 million rows read in production, against ~34 000
+ * this way). `where` is a condition on `s`; binds ?1 athlete, ?2 limit.
+ */
+function importantFirst(columns, where) {
+  return `
+    SELECT ${columns}
+    FROM segments s
+    LEFT JOIN (
+      SELECT segment_id, COUNT(*) AS n, MAX(start_date) AS last
+      FROM segment_efforts
+      WHERE athlete_id = ?1
+      GROUP BY segment_id
+    ) e ON e.segment_id = s.id
+    LEFT JOIN athlete_segments f ON f.athlete_id = ?1 AND f.segment_id = s.id
+    WHERE ${where}
+      AND (e.segment_id IS NOT NULL OR f.starred = 1)
+    ORDER BY COALESCE(f.starred, 0) DESC, COALESCE(e.n, 0) DESC, e.last DESC, s.id
+    LIMIT ?2`;
+}
+
 export async function pendingDetailSegments(db, athleteId, limit) {
   const { results } = await db
-    .prepare(`SELECT s.id
-              FROM segments s
-              WHERE s.detail_fetched = 0
-                AND ${IS_MINE}
-              LIMIT ?2`)
+    .prepare(importantFirst('s.id', 's.detail_fetched = 0'))
     .bind(athleteId, limit)
     .all();
   return results.map((r) => r.id);
@@ -319,12 +342,7 @@ export async function pendingDetailSegments(db, athleteId, limit) {
  */
 export async function pendingProfileSegments(db, athleteId, limit) {
   const { results } = await db
-    .prepare(`SELECT s.id, s.total_elevation_gain
-              FROM segments s
-              WHERE s.detail_fetched = 1
-                AND s.profile_fetched_at IS NULL
-                AND ${IS_MINE}
-              LIMIT ?2`)
+    .prepare(importantFirst('s.id, s.total_elevation_gain', 's.detail_fetched = 1 AND s.profile_fetched_at IS NULL'))
     .bind(athleteId, limit)
     .all();
   return results;

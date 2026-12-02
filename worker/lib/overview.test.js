@@ -307,3 +307,26 @@ describe('favourites from GET /segments/starred', () => {
     expect((await listRiddenSegments(db, ALICE)).some((r) => r.id === 50)).toBe(true);
   });
 });
+
+describe('work order for segment details and profiles', () => {
+  it('fetches favourites first, then the most ridden, then the most recent', async () => {
+    const { pendingDetailSegments, pendingProfileSegments, upsertAthleteSegment } = await import('./db.js');
+
+    // Four seeded segments, none with detail yet.
+    await seedSegments(db, [60, 61, 62, 63].map((id) => summaryFromEffortSegment({ id, name: `S${id}` })));
+    await upsertSegmentEfforts(db, ALICE, [
+      effort(60, RIDE_A1, 100),                                   // once, old
+      effort(61, RIDE_A1, 100), effort(61, RIDE_A1, 101), effort(61, RIDE_A1, 102), // three times
+      effort(62, RIDE_A1, 100, { start_date: 1_790_000_000 }),    // once, most recent
+    ]);
+    await upsertAthleteSegment(db, ALICE, 63, { starred: true }); // favourite, never ridden
+
+    const order = (await pendingDetailSegments(db, ALICE, 10)).filter((id) => id >= 60);
+    expect(order).toEqual([63, 61, 62, 60]);
+
+    // Same order for the profiles once the details are in.
+    db.sqlite.exec('UPDATE segments SET detail_fetched = 1 WHERE id BETWEEN 60 AND 63');
+    const profiles = (await pendingProfileSegments(db, ALICE, 10)).map((r) => r.id).filter((id) => id >= 60);
+    expect(profiles).toEqual([63, 61, 62, 60]);
+  });
+});

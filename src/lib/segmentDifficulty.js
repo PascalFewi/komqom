@@ -223,7 +223,8 @@ export function fallbackReason(status, hasProfileJson = false) {
 }
 
 const UNKNOWN_CLASS = { class: 'unknown', label: '—', color: '#9ca3af' };
-const IMPLAUSIBLE_CLASS = { class: 'suspicious', label: 'hmmmm', color: '#6b7280' };
+// No score: the model cannot turn this time into a power (see note 'implausible').
+const IMPLAUSIBLE_CLASS = { class: 'unknown', label: '—', color: '#9ca3af' };
 
 /**
  * @param {object} args

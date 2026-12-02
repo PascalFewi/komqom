@@ -40,9 +40,12 @@ const NEEDS_PROFILE_HINT =
   'Auf flachen, welligen oder abfallenden Segmenten ist die Rechnung mit der ' +
   'Durchschnittssteigung zu ungenau. Der Score erscheint, sobald das Höhenprofil geladen ist.';
 
-const IMPLAUSIBLE_HINT =
-  'Keine realistische Leistung erklärt diese Zeit — vermutlich ein GPS-Fehler ' +
-  'oder eine Fahrt mit Motor.';
+// Not "the time is wrong": the model simply cannot say how hard it was —
+// a descent faster than the 60 km/h cap, a group in the slipstream, a gust.
+const NO_MODEL_HINT =
+  'Diese Zeit lässt sich mit dem Modell nicht sinnvoll in eine Leistung umrechnen — ' +
+  'zum Beispiel über 60 km/h im Schnitt, im Windschatten oder mit Rückenwind. ' +
+  'Lieber kein Score als ein falscher.';
 
 export default function SegmentCard({ segment, metrics, isActive, onClick, genderType, sortMode, onRefresh }) {
   const [refreshing, setRefreshing] = useState(false);
@@ -162,8 +165,8 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
       )}
 
       {note === 'implausible' && (
-        <div className="seg-difficulty-bar seg-difficulty-implausible" title={IMPLAUSIBLE_HINT}>
-          Zeit nicht plausibel für {komQomTime}
+        <div className="seg-method-note" title={NO_MODEL_HINT}>
+          Kein Score · mit dem Modell nicht berechenbar
         </div>
       )}
 
