@@ -21,6 +21,8 @@
  *   GET  /api/ridden-segments        lean table of every ridden segment, drawable or not
  *   GET  /api/activities             the athlete's rides and what the sync got from each
  *   GET  /api/activities/:id/efforts the athlete's own efforts on one ride
+ *   GET  /api/gear                   the athlete's bikes and whether each counts as road
+ *   PUT  /api/gear/:id               mark a bike as road bike or not ({ road: true|false|null })
  *   GET  /api/segments/:id           cache-first detail lookup
  *   POST /api/segments/:id/refresh   force re-fetch (KOMs change; geometry doesn't)
  *
@@ -40,10 +42,11 @@ import {
   listAthleteSegments, syncCounts,
   backfillSegmentBounds, exploreSegments, takeExploreSlot,
   listRiddenSegments, listAthleteActivities, listActivityEfforts,
+  upsertGearList, pendingGear, saveGearDetail, listGear, setGearRoad,
   listActivityMmp, listEstimationEfforts, saveAthleteModel,
 } from './lib/db.js';
 import {
-  listActivities, fetchEffortsBatch, fetchSegmentDetailsBatch,
+  listActivities, fetchEffortsBatch, fetchSegmentDetailsBatch, importStarredSegments,
   fetchSegmentProfilesBatch, fetchActivityStreamsBatch, normalizeSegmentDetail,
 } from './lib/sync.js';
 import { mergeMmpCurves } from '../src/lib/mmp.js';
@@ -61,6 +64,9 @@ const EFFORTS_PER_STEP      = 20;  // 1 Strava request each
 const SEGMENTS_PER_STEP     = 20;  // 1 Strava request each
 const PROFILES_PER_STEP     = 20;  // 1 Strava request each (elevation streams)
 const STREAMS_PER_STEP      = 12;  // 1 Strava request each; responses are large
+const GEAR_PER_CALL         = 5;   // 1 Strava request per bike, once per bike ever
+const STARRED_PAGES         = 3;   // × 200 favourites
+const STARRED_REFRESH_HOURS = 6;   // re-import favourites at most this often
 
 // How far back the power model looks. Critical power moves with fitness, so a
 // personal best from three years ago says nothing about today's form.
@@ -131,6 +137,15 @@ export default {
         }
         if (parts[3] === 'efforts' && !parts[4]) {
           return await handleActivityEfforts(request, env, activityId);
+        }
+      }
+
+      // ── Bikes ──────────────────────────────────────────────────────────
+      if (parts[1] === 'gear') {
+        if (!parts[2] && request.method === 'GET') return await handleGear(request, env);
+        if (parts[2] && !parts[3] && request.method === 'PUT') {
+          if (!/^[a-z]?\d{1,20}$/i.test(parts[2])) return json({ error: 'Invalid gear ID' }, 400);
+          return await handleSetGear(request, env, parts[2]);
         }
       }
 
@@ -210,16 +225,23 @@ async function handleAthlete(request, env) {
 async function handleSyncStart(request, env) {
   const body = await readJson(request);
   // +2: identifying the athlete and refreshing the profile are not pages.
-  const budget = createBudget({ maxCalls: LIST_PAGES_PER_CALL + 2, reserve: RATE_LIMIT_RESERVE });
+  const budget = createBudget({
+    maxCalls: LIST_PAGES_PER_CALL + 2 + GEAR_PER_CALL + STARRED_PAGES,
+    reserve: RATE_LIMIT_RESERVE,
+  });
   const { token, athleteId, athlete } = await requireAthlete(request, env, { budget });
   const page = Math.max(1, parseInt(body.page, 10) || 1);
 
   // Refresh the profile once per sync — weight and FTP feed the power model, and
   // sex decides KOM vs QOM. requireAthlete already fetched it if the token was
   // new, so only pay for it again on a warm cache, and only on the first page.
+  let profile = athlete;
   if (page === 1 && !athlete) {
-    await upsertAthlete(env.DB, await stravaFetch('/athlete', token, { budget }));
+    profile = await stravaFetch('/athlete', token, { budget });
+    await upsertAthlete(env.DB, profile);
   }
+  // The profile lists the athlete's bikes; what kind each one is comes below.
+  if (profile?.bikes) await upsertGearList(env.DB, athleteId, profile.bikes);
 
   const stored = await getAthlete(env.DB, athleteId);
   // A resumed pass must not move the cursor forward mid-flight.
@@ -229,6 +251,19 @@ async function handleSyncStart(request, env) {
     db: env.DB, token, athleteId, after, page,
     maxPages: LIST_PAGES_PER_CALL, budget,
   });
+
+  // Once the listing is through, learn the type of any bike not seen before.
+  // One request per bike, ever — the answer decides the Road filter.
+  if (result.done && !result.rateLimited) {
+    await fetchGearTypes(env.DB, token, athleteId, budget);
+
+    // Favourites, ridden or not. Unstarring in Strava shows up here within a
+    // few hours; between refreshes this costs nothing.
+    const lastStarred = stored?.starred_synced_at ?? 0;
+    if (Date.now() / 1000 - lastStarred > STARRED_REFRESH_HOURS * 3600) {
+      await importStarredSegments({ db: env.DB, token, athleteId, budget });
+    }
+  }
 
   return json({
     phase: 'list',
@@ -397,6 +432,40 @@ async function handleSegmentList(request, env) {
     syncCounts(env.DB, athleteId, windowStart(MODEL_WINDOW_DAYS)),
   ]);
   return json({ segments, counts });
+}
+
+// ─── Bikes ─────────────────────────────────────────────────────────────────
+
+async function fetchGearTypes(db, token, athleteId, budget) {
+  const ids = await pendingGear(db, athleteId, GEAR_PER_CALL);
+  for (const id of ids) {
+    if (budget.calls >= budget.maxCalls) break;
+    try {
+      const gear = await stravaFetch(`/gear/${encodeURIComponent(id)}`, token, { budget, allow404: true });
+      await saveGearDetail(db, athleteId, id, gear);
+    } catch (err) {
+      // A bike is a nice-to-have for the filter; never fail the sync over it.
+      if (err instanceof StravaError && err.status === 429) break;
+      console.warn(`Gear ${id} not fetched:`, err?.message || err);
+      await saveGearDetail(db, athleteId, id, null);
+    }
+  }
+}
+
+async function handleGear(request, env) {
+  const { athleteId } = await requireAthlete(request, env);
+  return json({ gear: await listGear(env.DB, athleteId) });
+}
+
+async function handleSetGear(request, env, gearId) {
+  const { athleteId } = await requireAthlete(request, env);
+  const body = await readJson(request);
+  const road = body.road == null ? null : !!body.road;
+
+  if (!(await setGearRoad(env.DB, athleteId, gearId, road))) {
+    return json({ error: 'Unknown gear' }, 404);
+  }
+  return json({ gear: await listGear(env.DB, athleteId) });
 }
 
 // ─── Overview pages ────────────────────────────────────────────────────────

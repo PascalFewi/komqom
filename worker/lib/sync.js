@@ -19,6 +19,7 @@
 
 import { stravaFetch, budgetSpent, StravaError } from './strava.js';
 import {
+  setStarredSegments,
   upsertActivities, pendingEffortActivities, markEffortsFetched,
   upsertSegmentEfforts, seedSegments, pendingDetailSegments,
   upsertSegmentDetail, upsertAthleteSegment, setLastActivitySync,
@@ -112,6 +113,45 @@ export async function listActivities({ db, token, athleteId, after = 0, page = 1
   }
 
   return { done, nextPage: currentPage, listed, stored, rateLimited, retryAfter };
+}
+
+// ─── Favourites ─────────────────────────────────────────────────────────────
+
+const STARRED_PER_PAGE = 200;
+const STARRED_MAX_PAGES = 3;
+
+/**
+ * Import the athlete's starred segments, ridden or not.
+ *
+ * The list only carries summaries; the segment details (route, KOM/QOM) and
+ * elevation profiles then come through the ordinary queues, which treat a
+ * starred segment like a ridden one. Returns false when the list could not be
+ * read completely — then nothing is unstarred.
+ */
+export async function importStarredSegments({ db, token, athleteId, budget }) {
+  const summaries = [];
+
+  for (let page = 1; page <= STARRED_MAX_PAGES; page++) {
+    if (budgetSpent(budget)) return false;
+
+    let batch;
+    try {
+      batch = await stravaFetch(
+        `/segments/starred?page=${page}&per_page=${STARRED_PER_PAGE}`, token, { budget },
+      );
+    } catch (err) {
+      if (err instanceof StravaError) return false;   // favourites are optional
+      throw err;
+    }
+
+    summaries.push(...(batch || []).filter((seg) => seg?.id));
+    if (!batch || batch.length < STARRED_PER_PAGE) {
+      await seedSegments(db, summaries.map(summaryFromEffortSegment));
+      await setStarredSegments(db, athleteId, summaries.map((seg) => seg.id));
+      return true;
+    }
+  }
+  return false;   // more favourites than we page through; keep the old flags
 }
 
 // ─── Phase 2: segment efforts ───────────────────────────────────────────────

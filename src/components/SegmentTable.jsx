@@ -1,18 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { getRiddenSegments } from '../lib/api.js';
-import { toSegmentRow, sortRows, filterByName, formatKm, formatDay, formatGap } from '../lib/overview.js';
+import { toSegmentRow, sortRows, filterByName, formatKm, formatGap } from '../lib/overview.js';
 import { formatSeconds } from '../lib/segmentMetrics.js';
 
 /**
  * Every segment the athlete has ever ridden, as a sortable table.
  *
- * The map answers "what is around here"; this answers "what do I have" — which
- * segments were ridden most, and where the best time is closest to the KOM.
- * It lists segments whose detail is still queued too, so the table and the
- * sync page add up to the same numbers.
+ * The map answers "what is around here"; this answers "what do I have". Four
+ * views ask four questions of the same rows. The columns stay the same in all
+ * of them so the eye does not have to re-learn the table — only "Fahrten"
+ * comes and goes, because it only matters where riding often is the point.
  */
 
 const PAGE_SIZE = 200;
+
+const VIEWS = [
+  { key: 'easiest', label: 'Am leichtesten zu holen', sort: { key: 'difficulty', direction: 'asc' } },
+  { key: 'closest', label: 'Am nächsten am KOM', sort: { key: 'proximity', direction: 'desc' } },
+  { key: 'most', label: 'Meistgefahren', sort: { key: 'effortCount', direction: 'desc' }, rides: true },
+  {
+    key: 'favorites', label: 'Favoriten', sort: { key: 'proximity', direction: 'desc' }, rides: true,
+    filter: (row) => row.starred,
+  },
+];
 
 // `first` is the direction a column takes on its first click: the one that
 // puts the interesting rows on top.
@@ -20,26 +30,61 @@ const COLUMNS = [
   { key: 'name', label: 'Segment', first: 'asc', align: 'left' },
   { key: 'distance', label: 'Distanz', first: 'desc' },
   { key: 'avgGrade', label: 'Ø Steigung', first: 'desc' },
-  { key: 'effortCount', label: 'Fahrten', first: 'desc', title: 'Wie oft du das Segment gefahren bist' },
-  { key: 'lastEffort', label: 'Zuletzt', first: 'desc' },
-  { key: 'pbSeconds', label: 'Bestzeit', first: 'asc' },
+  { key: 'effortCount', label: 'Fahrten', first: 'desc', title: 'Wie oft du das Segment gefahren bist', ridesOnly: true },
+  { key: 'pbSeconds', label: 'Bestzeit', first: 'asc', title: 'Deine Bestzeit — verlinkt auf die Fahrt, auf der du sie gefahren bist' },
   { key: 'komSeconds', label: 'KOM/QOM', first: 'asc' },
-  { key: 'proximity', label: 'KOM-Nähe', first: 'desc', title: 'KOM-Zeit ÷ deine Bestzeit. 100 % = du hältst den KOM' },
   { key: 'gapSeconds', label: 'Rückstand', first: 'asc', title: 'Deine Bestzeit minus KOM-Zeit' },
+  { key: 'proximity', label: 'KOM-Nähe', first: 'desc', title: 'KOM-Zeit ÷ deine Bestzeit. 100 % = du hältst den KOM' },
+  {
+    key: 'wattRequiredWkg', label: 'Watt nötig', first: 'asc',
+    title: 'Durchschnittsleistung, die die KOM/QOM-Zeit verlangt — mit deinem Gewicht',
+  },
+  {
+    key: 'difficulty', label: 'Machbarkeit', first: 'asc',
+    title: 'Wie schwer der KOM/QOM zu holen ist: benötigte Leistung im Verhältnis zur Vergleichskurve. 100 = genau an der Grenze',
+  },
 ];
 
-const PRESETS = [
-  { key: 'effortCount', direction: 'desc', label: 'Meistgefahren' },
-  { key: 'proximity', direction: 'desc', label: 'Am nächsten am KOM' },
-  { key: 'gapSeconds', direction: 'asc', label: 'Kleinster Rückstand' },
-];
+function BestTime({ row }) {
+  if (row.pbSeconds == null) return '—';
+  if (!row.pbActivityId) return formatSeconds(row.pbSeconds);
+  return (
+    <a
+      className="cell-link"
+      href={`https://www.strava.com/activities/${row.pbActivityId}`}
+      target="_blank"
+      rel="noreferrer"
+      title="Fahrt mit deiner Bestzeit auf Strava öffnen"
+    >
+      {formatSeconds(row.pbSeconds)}
+    </a>
+  );
+}
 
-export default function SegmentTable({ getValidToken, genderType, segments, onShowOnMap, refreshKey }) {
+function Score({ row }) {
+  if (row.difficulty == null) return '—';
+  const approx = row.difficultyMethod === 'average-grade';
+  return (
+    <span className="score" title={`${row.difficultyClass.label}${approx ? ' · mit Durchschnittssteigung gerechnet' : ''}`}>
+      <span className="score-dot" style={{ backgroundColor: row.difficultyClass.color }} />
+      {Math.round(row.difficulty)}
+      {approx && <span className="score-approx">Ø</span>}
+    </span>
+  );
+}
+
+export default function SegmentTable({
+  getValidToken, genderType, segments, metricsById, bikeProfile, onShowOnMap, refreshKey,
+}) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState(null);
-  const [sort, setSort] = useState({ key: 'effortCount', direction: 'desc' });
+  const [viewKey, setViewKey] = useState('easiest');
+  const [sort, setSort] = useState(VIEWS[0].sort);
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(PAGE_SIZE);
+
+  const view = VIEWS.find((v) => v.key === viewKey) || VIEWS[0];
+  const columns = COLUMNS.filter((c) => !c.ridesOnly || view.rides);
 
   const load = useCallback(async () => {
     try {
@@ -59,17 +104,34 @@ export default function SegmentTable({ getValidToken, genderType, segments, onSh
   useEffect(() => { load(); }, [load, refreshKey]);
 
   const prepared = useMemo(
-    () => (rows || []).map((row) => toSegmentRow(row, genderType)),
-    [rows, genderType],
+    () => (rows || [])
+      .map((row) => toSegmentRow(row, genderType, metricsById?.get(row.id)))
+      // Same rule as the map: Road = ridden on the road bike.
+      .filter((row) => bikeProfile !== 'road' || row.roadEffortCount == null || row.roadEffortCount > 0),
+    [rows, genderType, metricsById, bikeProfile],
+  );
+
+  // Favourites include segments never ridden; every other view is about what
+  // you have ridden.
+  const ridden = useMemo(() => prepared.filter((r) => r.effortCount > 0), [prepared]);
+
+  const inView = useMemo(
+    () => (view.filter ? prepared.filter(view.filter) : ridden),
+    [prepared, ridden, view],
   );
 
   const visible = useMemo(
-    () => sortRows(filterByName(prepared, query), sort.key, sort.direction),
-    [prepared, query, sort],
+    () => sortRows(filterByName(inView, query), sort.key, sort.direction),
+    [inView, query, sort],
   );
 
-  // A new sort or filter starts at the top again.
-  useEffect(() => { setShown(PAGE_SIZE); }, [sort, query]);
+  // A new view, sort or filter starts at the top again.
+  useEffect(() => { setShown(PAGE_SIZE); }, [viewKey, sort, query]);
+
+  const chooseView = (next) => {
+    setViewKey(next.key);
+    setSort(next.sort);
+  };
 
   const handleSort = (column) => setSort((prev) => (
     prev.key === column.key
@@ -77,8 +139,15 @@ export default function SegmentTable({ getValidToken, genderType, segments, onSh
       : { key: column.key, direction: column.first }
   ));
 
-  const pending = prepared.filter((r) => r.detailPending).length;
-  const crowns = prepared.filter((r) => r.holdsKom).length;
+  const pending = ridden.filter((r) => r.detailPending).length;
+  const crowns = ridden.filter((r) => r.holdsKom).length;
+
+  let emptyText = 'Kein Segment passt zur Suche.';
+  if (ridden.length === 0 && view.key !== 'favorites') {
+    emptyText = 'Noch keine Segmente. Sobald der Sync Fahrten verarbeitet hat, erscheinen sie hier.';
+  } else if (inView.length === 0 && view.key === 'favorites') {
+    emptyText = 'Keine Favoriten. Segmente markierst du in Strava mit dem Stern; sie erscheinen nach dem nächsten Sync.';
+  }
 
   return (
     <section className="page" aria-label="Segmente">
@@ -89,7 +158,8 @@ export default function SegmentTable({ getValidToken, genderType, segments, onSh
             <p className="page-sub">
               {rows == null
                 ? 'Lade…'
-                : `${prepared.length} Segmente · ${crowns} ${genderType === 'queen' ? 'QOM' : 'KOM'}`
+                : `${ridden.length} Segmente${bikeProfile === 'road' ? ' mit dem Rennvelo' : ''}`
+                  + ` · ${crowns} ${genderType === 'queen' ? 'QOM' : 'KOM'}`
                   + (pending > 0 ? ` · bei ${pending} fehlen die Details noch (KOM-Zeit, Route)` : '')}
             </p>
           </div>
@@ -104,14 +174,17 @@ export default function SegmentTable({ getValidToken, genderType, segments, onSh
           />
         </header>
 
-        <div className="page-presets">
-          {PRESETS.map((preset) => (
+        <div className="page-presets" role="tablist" aria-label="Ansicht">
+          {VIEWS.map((v) => (
             <button
-              key={preset.key}
-              className={`page-chip ${sort.key === preset.key && sort.direction === preset.direction ? 'active' : ''}`}
-              onClick={() => setSort({ key: preset.key, direction: preset.direction })}
+              key={v.key}
+              role="tab"
+              aria-selected={viewKey === v.key}
+              className={`page-chip ${viewKey === v.key ? 'active' : ''}`}
+              onClick={() => chooseView(v)}
             >
-              {preset.label}
+              {v.label}
+              {v.key === 'favorites' && rows != null && ` (${prepared.filter((r) => r.starred).length})`}
             </button>
           ))}
         </div>
@@ -119,17 +192,13 @@ export default function SegmentTable({ getValidToken, genderType, segments, onSh
         {error && <div className="page-error">{error}</div>}
 
         {rows != null && visible.length === 0 ? (
-          <div className="page-empty">
-            {prepared.length === 0
-              ? 'Noch keine Segmente. Sobald der Sync Fahrten verarbeitet hat, erscheinen sie hier.'
-              : 'Kein Segment passt zur Suche.'}
-          </div>
+          <div className="page-empty">{emptyText}</div>
         ) : (
           <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
-                  {COLUMNS.map((column) => (
+                  {columns.map((column) => (
                     <th
                       key={column.key}
                       className={column.align === 'left' ? 'left' : ''}
@@ -154,17 +223,26 @@ export default function SegmentTable({ getValidToken, genderType, segments, onSh
                   return (
                     <tr key={r.id}>
                       <td className="left name">
+                        {r.starred && <span className="star" title="Favorit" aria-label="Favorit">★</span>}
                         {r.name}
                         {r.holdsKom && <span className="tag tag-crown">{genderType === 'queen' ? 'QOM' : 'KOM'}</span>}
                       </td>
                       <td>{formatKm(r.distance)}</td>
                       <td>{r.avgGrade != null ? `${r.avgGrade.toFixed(1)} %` : '—'}</td>
-                      <td>{r.effortCount}</td>
-                      <td>{formatDay(r.lastEffort)}</td>
-                      <td>{formatSeconds(r.pbSeconds)}</td>
+                      {view.rides && <td>{r.effortCount}</td>}
+                      <td>{r.effortCount > 0 ? <BestTime row={r} /> : <span className="muted">nie gefahren</span>}</td>
                       <td>{r.detailPending ? <span className="muted">ausstehend</span> : formatSeconds(r.komSeconds)}</td>
-                      <td>{r.proximity != null ? `${r.proximity.toFixed(1)} %` : '—'}</td>
                       <td className={r.gapSeconds != null && r.gapSeconds <= 0 ? 'good' : ''}>{formatGap(r.gapSeconds)}</td>
+                      <td>{r.proximity != null ? `${r.proximity.toFixed(1)} %` : '—'}</td>
+                      <td>
+                        {r.wattRequired != null ? (
+                          <span className="watt">
+                            {Math.round(r.wattRequired)} W
+                            <span className="watt-wkg">{r.wattRequiredWkg.toFixed(1)} W/kg</span>
+                          </span>
+                        ) : '—'}
+                      </td>
+                      <td><Score row={r} /></td>
                       <td className="actions">
                         {onMap && (
                           <button className="link-btn" onClick={() => onShowOnMap(r.id)}>Karte</button>

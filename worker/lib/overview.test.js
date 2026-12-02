@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createTestDb, encodePolyline } from './testDb.js';
 import {
   upsertAthlete, upsertActivities, upsertSegmentDetail, upsertSegmentEfforts,
   seedSegments, markEffortsFetched, cacheAthleteId,
   listRiddenSegments, listAthleteActivities, listActivityEfforts,
+  upsertGearList, saveGearDetail, setGearRoad, listGear, pendingGear,
 } from './db.js';
 import { normalizeSegmentDetail, summaryFromEffortSegment } from './sync.js';
 
@@ -160,5 +161,146 @@ describe('the endpoints', () => {
   it('rejects a malformed id and a missing token', async () => {
     expect((await call('/api/activities/abc/efforts')).status).toBe(400);
     expect((await call('/api/activities', null)).status).toBe(401);
+  });
+});
+
+describe('Road filter: which segments were ridden on a road bike', () => {
+  async function rides() {
+    await upsertActivities(db, ALICE, [
+      { id: 301, name: 'Rennvelo', start_date: 1_760_000_000, sport_type: 'Ride', gear_id: 'b1' },
+      { id: 302, name: 'Biken', start_date: 1_760_100_000, sport_type: 'Ride', gear_id: 'b2' },
+    ]);
+    await upsertSegmentEfforts(db, ALICE, [
+      effort(10, 301, 590),    // Albispass on the road bike
+      effort(11, 302, 50),     // Sprint on the MTB only
+    ]);
+  }
+
+  const roadCounts = async () => Object.fromEntries(
+    (await listRiddenSegments(db, ALICE)).map((r) => [r.id, r.road_effort_count]),
+  );
+
+  it('counts everything as road while the bikes are unknown', async () => {
+    await rides();
+    // RIDE_A1 (no bike) + 301 + 302 — no bike type known yet, so nothing is hidden.
+    expect(await roadCounts()).toEqual({ 10: 3, 11: 2 });
+  });
+
+  it('counts only road-bike rides once the frame types are known', async () => {
+    await rides();
+    await saveGearDetail(db, ALICE, 'b1', { name: 'Canyon', frame_type: 3 });
+    await saveGearDetail(db, ALICE, 'b2', { name: 'Scott Spark', frame_type: 1 });
+
+    // Segment 11: its efforts were on RIDE_A1 (no bike, still counts) and the MTB.
+    expect(await roadCounts()).toEqual({ 10: 3, 11: 1 });
+  });
+
+  it('lets the athlete overrule the frame type', async () => {
+    await rides();
+    await saveGearDetail(db, ALICE, 'b1', { name: 'Canyon', frame_type: 3 });
+    await saveGearDetail(db, ALICE, 'b2', { name: 'Scott Spark', frame_type: 1 });
+
+    expect(await setGearRoad(db, ALICE, 'b2', true)).toBe(true);
+    expect((await roadCounts())[11]).toBe(2);
+
+    expect(await setGearRoad(db, ALICE, 'b1', false)).toBe(true);
+    expect((await roadCounts())[10]).toBe(2);   // the two efforts on RIDE_A1 remain
+  });
+
+  it('never lets one athlete change another\'s bike', async () => {
+    await saveGearDetail(db, ALICE, 'b1', { name: 'Canyon', frame_type: 3 });
+    expect(await setGearRoad(db, BOB, 'b1', false)).toBe(false);
+  });
+
+  it('does not count virtual rides as road', async () => {
+    await upsertActivities(db, ALICE, [{ id: 303, name: 'Zwift', start_date: 1_760_200_000, sport_type: 'VirtualRide' }]);
+    await upsertSegmentEfforts(db, ALICE, [effort(11, 303, 40)]);
+    expect((await roadCounts())[11]).toBe(1);   // only the RIDE_A1 effort
+  });
+
+  it('knows which bikes still need their type, and lists them with ride counts', async () => {
+    await upsertGearList(db, ALICE, [{ id: 'b9', name: 'Altes Velo' }]);
+    await rides();
+
+    expect((await pendingGear(db, ALICE, 10)).sort()).toEqual(['b1', 'b2', 'b9']);
+
+    await saveGearDetail(db, ALICE, 'b1', { name: 'Canyon', frame_type: 3 });
+    expect((await pendingGear(db, ALICE, 10)).sort()).toEqual(['b2', 'b9']);
+
+    const gear = await listGear(db, ALICE);
+    expect(gear.find((g) => g.id === 'b1')).toMatchObject({ rides: 1, counts_as_road: 1 });
+  });
+});
+
+describe('segment table extras', () => {
+  it('names the ride of the best time and the favourite flag', async () => {
+    const { upsertAthleteSegment } = await import('./db.js');
+    await upsertAthleteSegment(db, ALICE, 10, { starred: true });
+
+    const byId = Object.fromEntries((await listRiddenSegments(db, ALICE)).map((r) => [r.id, r]));
+
+    expect(byId[10]).toMatchObject({ starred: 1, best_effort_time: 600, best_effort_activity_id: RIDE_A1 });
+    expect(byId[11].starred).toBe(0);
+  });
+
+  it('never names another athlete\'s ride as the best time', async () => {
+    const [row] = await listRiddenSegments(db, BOB);
+    expect(row.best_effort_activity_id).toBe(RIDE_B1);   // Bob's own, not Alice's
+  });
+});
+
+describe('favourites from GET /segments/starred', () => {
+  const starredSummary = (id, name) => ({
+    id, name, distance: 1500, average_grade: 7, elevation_high: 500, elevation_low: 400,
+    start_latlng: [47.3, 8.5], end_latlng: [47.31, 8.51], activity_type: 'Ride', starred: true,
+  });
+
+  function stubStrava(list) {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(list), { status: 200 })));
+  }
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('imports favourites never ridden and queues their details', async () => {
+    const { importStarredSegments } = await import('./sync.js');
+    const { pendingDetailSegments, syncCounts } = await import('./db.js');
+    stubStrava([starredSummary(50, 'Nie gefahren'), starredSummary(10, 'Albispass')]);
+
+    expect(await importStarredSegments({ db, token: 't', athleteId: ALICE, budget: { calls: 0, maxCalls: 5 } })).toBe(true);
+
+    // 50 has only a summary yet: it is queued for detail like a ridden segment.
+    expect(await pendingDetailSegments(db, ALICE, 10)).toContain(50);
+    expect((await syncCounts(db, ALICE)).segments_pending).toBeGreaterThanOrEqual(1);
+
+    const rows = Object.fromEntries((await listRiddenSegments(db, ALICE)).map((r) => [r.id, r]));
+    expect(rows[50]).toMatchObject({ starred: 1, effort_count: null, pb_elapsed_time: null });
+    expect(rows[10].starred).toBe(1);
+    expect(rows[10].effort_count).toBe(2);   // still Alice's own efforts
+
+    // Bob starred nothing: Alice's favourites are hers alone.
+    expect((await listRiddenSegments(db, BOB)).map((r) => r.id)).toEqual([10]);
+  });
+
+  it('unstars what is no longer in the list', async () => {
+    const { importStarredSegments } = await import('./sync.js');
+    stubStrava([starredSummary(50, 'Nie gefahren')]);
+    await importStarredSegments({ db, token: 't', athleteId: ALICE, budget: { calls: 0, maxCalls: 5 } });
+
+    stubStrava([]);
+    await importStarredSegments({ db, token: 't', athleteId: ALICE, budget: { calls: 0, maxCalls: 5 } });
+
+    // Never ridden and no longer a favourite: gone from the list.
+    expect((await listRiddenSegments(db, ALICE)).map((r) => r.id).sort()).toEqual([10, 11]);
+  });
+
+  it('keeps the old favourites when Strava refuses the list', async () => {
+    const { importStarredSegments } = await import('./sync.js');
+    stubStrava([starredSummary(50, 'Nie gefahren')]);
+    await importStarredSegments({ db, token: 't', athleteId: ALICE, budget: { calls: 0, maxCalls: 5 } });
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 500 })));
+    expect(await importStarredSegments({ db, token: 't', athleteId: ALICE, budget: { calls: 0, maxCalls: 5 } })).toBe(false);
+
+    expect((await listRiddenSegments(db, ALICE)).some((r) => r.id === 50)).toBe(true);
   });
 });

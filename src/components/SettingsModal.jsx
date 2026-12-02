@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { getGear, setGearRoad } from '../lib/api.js';
 
 export default function SettingsModal({
   riderMass,
@@ -16,6 +17,8 @@ export default function SettingsModal({
   onModelModeChange,
   onRefitModel,
   onOpenSync,
+  getValidToken,
+  onGearChanged,
 }) {
   const [input, setInput] = useState(String(riderMass ?? stravaWeight ?? 75));
 
@@ -103,7 +106,10 @@ export default function SettingsModal({
                   MTB
                 </button>
               </div>
-              <span className="modal-hint">Road blendet unbefestigte Segmente aus.</span>
+              <span className="modal-hint">
+                Road zeigt nur Segmente, die du mit dem Rennvelo gefahren bist. MTB zeigt alle.
+              </span>
+              {getValidToken && <BikeList getValidToken={getValidToken} onChanged={onGearChanged} />}
             </div>
 
             <div className="modal-field">
@@ -254,6 +260,83 @@ function SyncSection({ sync, onOpenSync }) {
         )}
       </div>
     </>
+  );
+}
+
+const FRAME_LABEL = { 1: 'MTB', 2: 'Cross', 3: 'Rennvelo', 4: 'Zeitfahrrad', 5: 'Gravel' };
+
+/**
+ * The athlete's bikes, as Strava classifies them, with a switch per bike.
+ * Strava's frame type decides by default; the switch is for bikes it gets
+ * wrong or does not know.
+ */
+function BikeList({ getValidToken, onChanged }) {
+  const [gear, setGear] = useState(null);
+  const [saving, setSaving] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getValidToken();
+        if (!token) return;
+        const { gear: list } = await getGear(token);
+        if (!cancelled) setGear(list);
+      } catch (err) {
+        console.warn('Bikes not loaded:', err);
+        if (!cancelled) setGear([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [getValidToken]);
+
+  const toggle = useCallback(async (bike) => {
+    setSaving(bike.id);
+    try {
+      const token = await getValidToken();
+      const { gear: list } = await setGearRoad(token, bike.id, !bike.counts_as_road);
+      setGear(list);
+      onChanged?.();
+    } catch (err) {
+      console.warn('Bike not saved:', err);
+    } finally {
+      setSaving(null);
+    }
+  }, [getValidToken, onChanged]);
+
+  if (gear == null) return null;
+
+  if (gear.length === 0) {
+    return (
+      <span className="modal-hint">
+        Noch keine Velos bekannt. Sie erscheinen nach dem nächsten Sync, sofern deine Fahrten in
+        Strava einem Velo zugeordnet sind.
+      </span>
+    );
+  }
+
+  return (
+    <ul className="bike-list">
+      {gear.map((bike) => (
+        <li key={bike.id} className="bike-row">
+          <span className="bike-name">
+            {bike.name || bike.id}
+            <span className="bike-meta">
+              {FRAME_LABEL[bike.frame_type] || 'Typ unbekannt'} · {bike.rides} Fahrten
+            </span>
+          </span>
+          <button
+            className={`bike-toggle ${bike.counts_as_road ? 'on' : ''}`}
+            aria-pressed={!!bike.counts_as_road}
+            disabled={saving === bike.id}
+            title="Zählt dieses Velo als Rennvelo für den Road-Filter?"
+            onClick={() => toggle(bike)}
+          >
+            {bike.counts_as_road ? 'Rennvelo' : 'Gelände'}
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
 

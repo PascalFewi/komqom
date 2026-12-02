@@ -52,24 +52,28 @@ function SyncBadge({ sync }) {
 }
 
 /**
- * Reference athlete vs the athlete's own curve. Shown only once a personal
- * model exists — before that the choice would be between one option and an
- * explanation of why the other is missing, which belongs in settings.
+ * Road vs MTB. In the bar rather than in settings because it changes with
+ * the ride: it hides unpaved segments on Road and changes drag and rolling
+ * resistance. Reference-vs-own-curve is set once and lives in settings.
  */
-function ModelToggle({ mode, onChange }) {
+function BikeToggle({ profile, onChange }) {
   return (
-    <div className="topbar-type-toggle" title="Vergleichsmaßstab für den Score">
+    <div className="topbar-type-toggle" role="group" aria-label="Rad">
       <button
-        className={`topbar-type-btn ${mode === 'reference' ? 'active' : ''}`}
-        onClick={() => onChange('reference')}
+        className={`topbar-type-btn ${profile === 'road' ? 'active' : ''}`}
+        aria-pressed={profile === 'road'}
+        title="Rennvelo: unbefestigte Segmente ausgeblendet"
+        onClick={() => onChange('road')}
       >
-        Referenz
+        Road
       </button>
       <button
-        className={`topbar-type-btn ${mode === 'me' ? 'active' : ''}`}
-        onClick={() => onChange('me')}
+        className={`topbar-type-btn ${profile === 'mtb' ? 'active' : ''}`}
+        aria-pressed={profile === 'mtb'}
+        title="MTB: alle Segmente, mehr Roll- und Luftwiderstand"
+        onClick={() => onChange('mtb')}
       >
-        Ich
+        MTB
       </button>
     </div>
   );
@@ -104,9 +108,8 @@ export default function TopBar({
   segmentCount,
   onSettingsOpen,
   sync,
-  modelMode,
-  onModelModeChange,
-  modelAvailable,
+  bikeProfile,
+  onBikeProfileChange,
 }) {
   return (
     <div className="topbar">
@@ -118,8 +121,8 @@ export default function TopBar({
       <div className="topbar-right">
         {sync && <SyncBadge sync={sync} />}
 
-        {modelAvailable && (
-          <ModelToggle mode={modelMode} onChange={onModelModeChange} />
+        {onBikeProfileChange && (
+          <BikeToggle profile={bikeProfile} onChange={onBikeProfileChange} />
         )}
 
         <span className="topbar-badge">

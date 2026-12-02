@@ -1719,3 +1719,131 @@ td > .tag:first-child { margin-left: 0; }
     min-width: 130px;
   }
 }
+
+/* Phone: title, page nav, Road/MTB and settings have to share ~360 px. The
+   app name gives way, and a running sync shrinks to its spinner (the Sync
+   page has the numbers). */
+@media (max-width: 480px) {
+  .topbar-title { display: none; }
+  .topbar-sync { font-size: 0; padding: 4px 6px; gap: 0; }
+  .topbar-sync .loading-spinner { margin-right: 0; }
+  .topbar-sync-waiting,
+  .topbar-sync-error { font-size: 11px; padding: 4px 8px; }
+}
+
+/* ── Machbarkeit in the segment table ── */
+
+.score {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.score-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.score-approx {
+  font-family: 'DM Sans', sans-serif;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+/* ── Bikes in settings ── */
+
+.bike-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.bike-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.bike-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.bike-meta {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-dim);
+}
+
+.bike-toggle {
+  flex-shrink: 0;
+  min-width: 86px;
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 20px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: 'DM Sans', sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bike-toggle.on {
+  background: rgba(252, 82, 0, 0.14);
+  border-color: rgba(252, 82, 0, 0.5);
+  color: var(--accent);
+}
+
+.bike-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.bike-toggle:disabled { opacity: 0.5; cursor: wait; }
+
+/* ── Segment table: favourite star, linked best time, required watts ── */
+
+.star {
+  margin-right: 6px;
+  color: var(--yellow);
+}
+
+.cell-link {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: rgba(252, 82, 0, 0.55);
+  text-underline-offset: 3px;
+}
+
+.cell-link:hover { color: var(--accent); }
+
+.cell-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.watt {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.25;
+}
+
+.watt-wkg {
+  font-size: 11px;
+  color: var(--text-dim);
+}

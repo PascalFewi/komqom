@@ -35,8 +35,9 @@ class Statement {
   }
 
   async run() {
-    this.sqlite.prepare(this.sql).run(...this.params);
-    return { success: true };
+    // Same shape as D1: callers read meta.changes to see whether a row matched.
+    const info = this.sqlite.prepare(this.sql).run(...this.params);
+    return { success: true, meta: { changes: Number(info.changes) } };
   }
 }
 

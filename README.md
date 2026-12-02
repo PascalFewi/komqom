@@ -10,7 +10,8 @@ Which Strava KOMs/QOMs could you actually take? KOM QOM collects every segment y
 ## What you get
 
 - **Karte**: your ridden segments on a map, with a ranked list underneath. **In diesem Bereich suchen** adds segments in the current view that other users of the same installation have ridden and you have not.
-- **Segmente**: every segment you have ever ridden as a table: how often, your best time, the KOM/QOM time, and how far behind it you are.
+- **Segmente**: every segment you have ever ridden as a table, in four views: easiest to take, closest to the KOM/QOM, most ridden, and **Favoriten**. Favoriten are your starred segments from Strava, including ones you have never ridden; those get a difficulty score but no time of your own.
+- **Road / MTB**: Road shows the segments you rode on a road bike, MTB shows all. The bike comes from the gear attached to each ride in Strava; a bike Strava classifies wrongly can be switched in the settings.
 - **Sync**: which rides have been processed and which segment efforts came out of each one.
 
 Three rankings:

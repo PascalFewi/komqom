@@ -88,3 +88,21 @@ describe('formatting', () => {
     expect(formatKm(42000)).toBe('42 km');
   });
 });
+
+describe('table row extras', () => {
+  it('links the best time only when a synced effort set it', () => {
+    const synced = toSegmentRow(row({ best_effort_time: 600, best_effort_activity_id: 99 }));
+    const older = toSegmentRow(row({ pb_elapsed_time: 580, best_effort_time: 600, best_effort_activity_id: 99 }));
+
+    expect(synced.pbActivityId).toBe(99);
+    expect(older.pbActivityId).toBe(null);   // the 580 PR predates the synced rides
+  });
+
+  it('takes required watts and score from the metrics', () => {
+    const metrics = { difficulty: { isValid: true, komPower: 420, komPowerWKg: 5.6, difficultyScore: 97, difficultyClass: { label: 'Schwer' }, method: 'simulated' } };
+    const r = toSegmentRow(row(), 'king', metrics);
+
+    expect(r).toMatchObject({ wattRequired: 420, wattRequiredWkg: 5.6, difficulty: 97 });
+    expect(toSegmentRow(row()).wattRequired).toBe(null);
+  });
+});

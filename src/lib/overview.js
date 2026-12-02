@@ -18,7 +18,7 @@ import { komProximity } from './segmentMetrics.js';
  * Both stay null while the segment's detail (and with it the KOM time) has not
  * been fetched yet, or when there is no time of the athlete's own.
  */
-export function toSegmentRow(row, genderType = 'king') {
+export function toSegmentRow(row, genderType = 'king', metrics = null) {
   const komSeconds = parseKomTime(genderType === 'queen' ? row.qom_time : row.kom_time);
   const pbSeconds = row.pb_elapsed_time > 0 ? row.pb_elapsed_time : null;
   const comparable = komSeconds > 0 && pbSeconds != null;
@@ -36,6 +36,21 @@ export function toSegmentRow(row, genderType = 'king') {
     gapSeconds: comparable ? pbSeconds - komSeconds : null,
     holdsKom: comparable && pbSeconds <= komSeconds,
     detailPending: !row.detail_fetched,
+    roadEffortCount: row.road_effort_count ?? null,
+    starred: !!row.starred,
+    // Link the best time to its ride only when a synced effort set it; a PR
+    // from before the synced history has no ride we know of.
+    pbActivityId: pbSeconds != null && row.best_effort_time === pbSeconds
+      ? row.best_effort_activity_id ?? null
+      : null,
+    // What the KOM/QOM time asks of you, from the same simulation as the score.
+    wattRequired: metrics?.difficulty?.isValid ? metrics.difficulty.komPower : null,
+    wattRequiredWkg: metrics?.difficulty?.isValid ? metrics.difficulty.komPowerWKg : null,
+    // The difficulty score needs the route and profile, which the lean table
+    // rows do not carry; it comes from the map's segment list when present.
+    difficulty: metrics?.difficulty?.isValid ? metrics.difficulty.difficultyScore : null,
+    difficultyClass: metrics?.difficulty?.isValid ? metrics.difficulty.difficultyClass : null,
+    difficultyMethod: metrics?.difficulty?.isValid ? metrics.difficulty.method : null,
   };
 }
 

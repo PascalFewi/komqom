@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS athletes (
   model_fitted_at    INTEGER,
   model_confidence   TEXT,             -- JSON: { cp, wprime, pmax }
   explore_window_start INTEGER,        -- area-search throttle: window start, epoch s
-  explore_count        INTEGER         --   and searches made inside that window
+  explore_count        INTEGER,        --   and searches made inside that window
+  starred_synced_at    INTEGER         -- last import of GET /segments/starred
 );
 
 -- ─── activities ─────────────────────────────────────────────────────────────
@@ -86,7 +87,8 @@ CREATE TABLE IF NOT EXISTS activities (
   device_watts    INTEGER,
   average_watts   REAL,
   efforts_fetched INTEGER DEFAULT 0,
-  streams_fetched INTEGER DEFAULT 0
+  streams_fetched INTEGER DEFAULT 0,
+  gear_id         TEXT                -- the bike it was ridden on (Strava gear id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_activities_athlete       ON activities(athlete_id);
@@ -155,3 +157,18 @@ CREATE TABLE IF NOT EXISTS activity_mmp (
 );
 
 CREATE INDEX IF NOT EXISTS idx_mmp_athlete ON activity_mmp(athlete_id, start_date);
+
+-- ─── athlete_gear ───────────────────────────────────────────────────────────
+-- The athlete's bikes. frame_type decides whether a ride counts for the Road
+-- filter; is_road is the athlete's own override of it.
+
+CREATE TABLE IF NOT EXISTS athlete_gear (
+  id          TEXT PRIMARY KEY,     -- Strava gear id, e.g. "b1234567"
+  athlete_id  INTEGER NOT NULL,
+  name        TEXT,
+  frame_type  INTEGER,              -- Strava: 1 MTB, 2 cross, 3 road, 4 time trial, 5 gravel
+  is_road     INTEGER,              -- override; NULL = go by frame_type
+  fetched_at  INTEGER               -- NULL = GET /gear/{id} still to do
+);
+
+CREATE INDEX IF NOT EXISTS idx_gear_athlete ON athlete_gear(athlete_id);

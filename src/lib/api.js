@@ -111,6 +111,18 @@ export function getActivityEfforts(token, activityId) {
   return workerRequest(`/api/activities/${activityId}/efforts`, token);
 }
 
+// ─── Bikes ──────────────────────────────────────────────────────────────────
+
+/** The athlete's bikes and whether each counts as a road bike. */
+export function getGear(token) {
+  return workerRequest('/api/gear', token);
+}
+
+/** `road`: true / false, or null to go back to Strava's frame type. */
+export function setGearRoad(token, gearId, road) {
+  return workerRequest(`/api/gear/${encodeURIComponent(gearId)}`, token, { method: 'PUT', body: { road } });
+}
+
 export function getSegmentDetail(token, id) {
   return workerRequest(`/api/segments/${id}`, token);
 }

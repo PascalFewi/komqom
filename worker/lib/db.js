@@ -98,8 +98,8 @@ export async function upsertActivities(db, athleteId, activities) {
     INSERT INTO activities (
       id, athlete_id, name, start_date, sport_type, distance,
       elapsed_time, moving_time, athlete_count, trainer, commute,
-      device_watts, average_watts
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      device_watts, average_watts, gear_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name          = excluded.name,
       start_date    = excluded.start_date,
@@ -111,7 +111,8 @@ export async function upsertActivities(db, athleteId, activities) {
       trainer       = excluded.trainer,
       commute       = excluded.commute,
       device_watts  = excluded.device_watts,
-      average_watts = excluded.average_watts`);
+      average_watts = excluded.average_watts,
+      gear_id       = COALESCE(excluded.gear_id, activities.gear_id)`);
 
   await runBatched(db, activities.map((a) => stmt.bind(
     a.id,
@@ -127,6 +128,7 @@ export async function upsertActivities(db, athleteId, activities) {
     a.commute ? 1 : 0,
     a.device_watts ? 1 : 0,
     a.average_watts ?? null,
+    a.gear_id ?? null,
   )));
 
   return activities.length;
@@ -302,9 +304,8 @@ export async function pendingDetailSegments(db, athleteId, limit) {
     .prepare(`SELECT s.id
               FROM segments s
               WHERE s.detail_fetched = 0
-                AND EXISTS (SELECT 1 FROM segment_efforts e
-                            WHERE e.segment_id = s.id AND e.athlete_id = ?)
-              LIMIT ?`)
+                AND ${IS_MINE}
+              LIMIT ?2`)
     .bind(athleteId, limit)
     .all();
   return results.map((r) => r.id);
@@ -322,9 +323,8 @@ export async function pendingProfileSegments(db, athleteId, limit) {
               FROM segments s
               WHERE s.detail_fetched = 1
                 AND s.profile_fetched_at IS NULL
-                AND EXISTS (SELECT 1 FROM segment_efforts e
-                            WHERE e.segment_id = s.id AND e.athlete_id = ?)
-              LIMIT ?`)
+                AND ${IS_MINE}
+              LIMIT ?2`)
     .bind(athleteId, limit)
     .all();
   return results;
@@ -465,6 +465,45 @@ export async function saveAthleteModel(db, athleteId, { cp, wPrime, pMax, source
 const NO_TIME = 2147483647;
 
 /**
+ * "The athlete's segments": ridden at least once, or starred in Strava. The
+ * starred ones are imported even when never ridden, so they get a KOM time,
+ * a route and a difficulty score — just no time of the athlete's own.
+ * Uses ?1 for the athlete id.
+ */
+const IS_MINE = `(
+  EXISTS (SELECT 1 FROM segment_efforts e WHERE e.segment_id = s.id AND e.athlete_id = ?1)
+  OR EXISTS (SELECT 1 FROM athlete_segments f
+              WHERE f.segment_id = s.id AND f.athlete_id = ?1 AND f.starred = 1))`;
+
+/**
+ * Whether one effort was ridden on a road bike — the Road filter.
+ *
+ * Strava has no surface for segments, so "Road" means "ridden on the road
+ * bike". A ride counts when it is an outdoor 'Ride' and its bike is a road or
+ * time-trial frame (Strava frame_type 3 or 4) — or the athlete has marked the
+ * bike as a road bike. A ride without a bike, or on a bike whose type is not
+ * known, counts too: with no information the filter must not hide anything.
+ */
+const ROAD_EFFORT = `
+  CASE WHEN act.sport_type = 'Ride'
+        AND COALESCE(g.is_road, g.frame_type IN (3, 4), 1) = 1
+       THEN 1 ELSE 0 END`;
+
+/** Per-segment summary of the athlete's own efforts. Binds the athlete id once. */
+const EFFORT_AGGREGATE = `
+        SELECT e.segment_id,
+               MIN(e.elapsed_time)  AS best_effort_time,
+               COUNT(*)             AS effort_count,
+               MAX(e.start_date)    AS last_effort_date,
+               MIN(e.kom_rank)      AS best_kom_rank,
+               SUM(${ROAD_EFFORT}) AS road_effort_count
+        FROM segment_efforts e
+        LEFT JOIN activities act ON act.id = e.activity_id
+        LEFT JOIN athlete_gear g ON g.id = act.gear_id AND g.athlete_id = e.athlete_id
+        WHERE e.athlete_id = ?
+        GROUP BY e.segment_id`;
+
+/**
  * Every segment the athlete has ridden, with their best time.
  *
  * pb_elapsed_time is the better of two sources: the fastest synced effort, and
@@ -478,22 +517,16 @@ export async function listAthleteSegments(db, athleteId) {
              e.effort_count,
              e.last_effort_date,
              e.best_kom_rank,
+             e.road_effort_count,
+             COALESCE(a.starred, 0) AS starred,
              MIN(COALESCE(e.best_effort_time, ?),
                  COALESCE(a.pr_elapsed_time, ?)) AS pb_elapsed_time
       FROM segments s
-      JOIN (
-        SELECT segment_id,
-               MIN(elapsed_time) AS best_effort_time,
-               COUNT(*)          AS effort_count,
-               MAX(start_date)   AS last_effort_date,
-               MIN(kom_rank)     AS best_kom_rank
-        FROM segment_efforts
-        WHERE athlete_id = ?
-        GROUP BY segment_id
-      ) e ON e.segment_id = s.id
+      LEFT JOIN (${EFFORT_AGGREGATE}) e ON e.segment_id = s.id
       LEFT JOIN athlete_segments a
         ON a.segment_id = s.id AND a.athlete_id = ?
-      WHERE s.detail_fetched = 1`)
+      WHERE s.detail_fetched = 1
+        AND (e.segment_id IS NOT NULL OR a.starred = 1)`)
     .bind(NO_TIME, NO_TIME, athleteId, athleteId)
     .all();
 
@@ -623,13 +656,10 @@ export async function syncCounts(db, athleteId, streamsSince = 0) {
         (SELECT COUNT(*) FROM activities WHERE athlete_id = ?1 AND efforts_fetched = 0) AS efforts_pending,
         (SELECT COUNT(DISTINCT segment_id) FROM segment_efforts WHERE athlete_id = ?1)  AS segments,
         (SELECT COUNT(*) FROM segments s
-           WHERE s.detail_fetched = 0
-             AND EXISTS (SELECT 1 FROM segment_efforts e
-                         WHERE e.segment_id = s.id AND e.athlete_id = ?1))              AS segments_pending,
+           WHERE s.detail_fetched = 0 AND ${IS_MINE})                            AS segments_pending,
         (SELECT COUNT(*) FROM segments s
            WHERE s.detail_fetched = 1 AND s.profile_fetched_at IS NULL
-             AND EXISTS (SELECT 1 FROM segment_efforts e
-                         WHERE e.segment_id = s.id AND e.athlete_id = ?1))              AS profiles_pending,
+             AND ${IS_MINE})                                                        AS profiles_pending,
         (SELECT COUNT(*) FROM activities
            WHERE athlete_id = ?1 AND device_watts = 1 AND streams_fetched = 0
              AND start_date >= ?2)                                                      AS streams_pending`)
@@ -652,23 +682,21 @@ export async function listRiddenSegments(db, athleteId) {
     .prepare(`
       SELECT s.id, s.name, s.distance, s.avg_grade, s.kom_time, s.qom_time,
              s.detail_fetched, s.extracted_at,
-             e.effort_count, e.last_effort_date, e.best_kom_rank,
+             e.effort_count, e.last_effort_date, e.best_kom_rank, e.road_effort_count,
+             e.best_effort_time, COALESCE(a.starred, 0) AS starred,
              MIN(COALESCE(e.best_effort_time, ?),
-                 COALESCE(a.pr_elapsed_time, ?)) AS pb_elapsed_time
+                 COALESCE(a.pr_elapsed_time, ?)) AS pb_elapsed_time,
+             -- The ride of the fastest synced effort, for the link behind the
+             -- best time. Only meaningful when that effort *is* the best time.
+             (SELECT e2.activity_id FROM segment_efforts e2
+               WHERE e2.athlete_id = ? AND e2.segment_id = s.id
+               ORDER BY e2.elapsed_time, e2.start_date LIMIT 1) AS best_effort_activity_id
       FROM segments s
-      JOIN (
-        SELECT segment_id,
-               MIN(elapsed_time) AS best_effort_time,
-               COUNT(*)          AS effort_count,
-               MAX(start_date)   AS last_effort_date,
-               MIN(kom_rank)     AS best_kom_rank
-        FROM segment_efforts
-        WHERE athlete_id = ?
-        GROUP BY segment_id
-      ) e ON e.segment_id = s.id
+      LEFT JOIN (${EFFORT_AGGREGATE}) e ON e.segment_id = s.id
       LEFT JOIN athlete_segments a
-        ON a.segment_id = s.id AND a.athlete_id = ?`)
-    .bind(NO_TIME, NO_TIME, athleteId, athleteId)
+        ON a.segment_id = s.id AND a.athlete_id = ?
+      WHERE e.segment_id IS NOT NULL OR a.starred = 1`)
+    .bind(NO_TIME, NO_TIME, athleteId, athleteId, athleteId)
     .all();
 
   return results.map((r) => ({
@@ -722,4 +750,92 @@ export async function listActivityEfforts(db, athleteId, activityId) {
     .all();
 
   return results;
+}
+
+// ─── gear: which bike a ride was on ─────────────────────────────────────────
+
+/** Bikes from the athlete profile. Their type comes later, from GET /gear/{id}. */
+export async function upsertGearList(db, athleteId, bikes = []) {
+  if (!bikes?.length) return 0;
+  const stmt = db.prepare(`
+    INSERT INTO athlete_gear (id, athlete_id, name) VALUES (?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET name = COALESCE(excluded.name, athlete_gear.name)`);
+  await runBatched(db, bikes.filter((b) => b?.id).map((b) => stmt.bind(String(b.id), athleteId, b.name ?? null)));
+  return bikes.length;
+}
+
+/** Bikes whose type is not known yet — from the profile or seen on a ride. */
+export async function pendingGear(db, athleteId, limit) {
+  const { results } = await db
+    .prepare(`
+      SELECT DISTINCT a.gear_id AS id
+      FROM activities a
+      LEFT JOIN athlete_gear g ON g.id = a.gear_id
+      WHERE a.athlete_id = ?1 AND a.gear_id IS NOT NULL AND g.fetched_at IS NULL
+      UNION
+      SELECT id FROM athlete_gear WHERE athlete_id = ?1 AND fetched_at IS NULL
+      LIMIT ?2`)
+    .bind(athleteId, limit)
+    .all();
+  return results.map((r) => r.id);
+}
+
+/** Store GET /gear/{id}. `gear` null = Strava did not serve it; do not ask again. */
+export async function saveGearDetail(db, athleteId, gearId, gear) {
+  await db
+    .prepare(`
+      INSERT INTO athlete_gear (id, athlete_id, name, frame_type, fetched_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name       = COALESCE(excluded.name, athlete_gear.name),
+        frame_type = excluded.frame_type,
+        fetched_at = excluded.fetched_at`)
+    .bind(gearId, athleteId, gear?.name ?? null, gear?.frame_type ?? null, now())
+    .run();
+}
+
+/** The athlete's bikes, with how many rides each and whether it counts as road. */
+export async function listGear(db, athleteId) {
+  const { results } = await db
+    .prepare(`
+      SELECT g.id, g.name, g.frame_type, g.is_road,
+             COALESCE(g.is_road, g.frame_type IN (3, 4), 1) AS counts_as_road,
+             (SELECT COUNT(*) FROM activities a
+               WHERE a.athlete_id = ?1 AND a.gear_id = g.id) AS rides
+      FROM athlete_gear g
+      WHERE g.athlete_id = ?1
+      ORDER BY rides DESC, g.name`)
+    .bind(athleteId)
+    .all();
+  return results;
+}
+
+/** Override a bike's type. `isRoad` null goes back to Strava's frame type. */
+export async function setGearRoad(db, athleteId, gearId, isRoad) {
+  const result = await db
+    .prepare('UPDATE athlete_gear SET is_road = ? WHERE id = ? AND athlete_id = ?')
+    .bind(isRoad == null ? null : (isRoad ? 1 : 0), gearId, athleteId)
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+// ─── favourites: GET /segments/starred ──────────────────────────────────────
+
+/**
+ * Replace the athlete's favourites with the list Strava returned. Segments
+ * unstarred since the last import lose the flag; the list must be complete.
+ */
+export async function setStarredSegments(db, athleteId, segmentIds) {
+  const ids = JSON.stringify(segmentIds.map(Number));
+  const at = now();
+  await db.batch([
+    db.prepare(`UPDATE athlete_segments SET starred = 0, updated_at = ?
+                WHERE athlete_id = ? AND starred = 1
+                  AND segment_id NOT IN (SELECT value FROM json_each(?))`)
+      .bind(at, athleteId, ids),
+    db.prepare(`INSERT INTO athlete_segments (athlete_id, segment_id, starred, updated_at)
+                SELECT ?, value, 1, ? FROM json_each(?) WHERE true  -- SQLite needs a WHERE before ON CONFLICT here
+                ON CONFLICT(athlete_id, segment_id) DO UPDATE SET starred = 1, updated_at = excluded.updated_at`)
+      .bind(athleteId, at, ids),
+    db.prepare('UPDATE athletes SET starred_synced_at = ? WHERE id = ?').bind(at, athleteId),
+  ]);
 }

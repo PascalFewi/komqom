@@ -35,9 +35,10 @@ function rateLimitMessage(retryAfter) {
  */
 function toSegmentEntry(row, { explored = false } = {}) {
   return {
-    // true = found by an area search, not ridden by this athlete. Such a
-    // segment has a difficulty score but no time of the athlete's own.
-    explored,
+    // true = not ridden by this athlete: found by an area search, or a
+    // favourite never ridden. Such a segment has a difficulty score but no
+    // time of the athlete's own.
+    explored: explored || !(row.effort_count > 0),
     data: {
       id: row.id,
       name: row.name,

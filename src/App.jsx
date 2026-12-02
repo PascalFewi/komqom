@@ -93,7 +93,7 @@ export default function App() {
   // Comparing against the athlete's own curve only makes sense once one exists.
   const activeModel = modelMode === 'me' && athleteModel.isReady ? athleteModel.model : null;
 
-  const { ranked, visibleIds, metricBounds } = useRankedSegments(segments, {
+  const { ranked, visibleIds, metricBounds, metricsById } = useRankedSegments(segments, {
     riderMass,
     genderType,
     bikeProfile,
@@ -206,9 +206,8 @@ export default function App() {
         segmentCount={segmentCount}
         onSettingsOpen={() => setShowSettings(true)}
         sync={sync}
-        modelMode={modelMode}
-        onModelModeChange={handleModelModeChange}
-        modelAvailable={athleteModel.isReady}
+        bikeProfile={bikeProfile}
+        onBikeProfileChange={handleBikeProfileChange}
       />
 
       <StatusBar message={statusMessage} />
@@ -246,6 +245,8 @@ export default function App() {
             getValidToken={getValidToken}
             genderType={genderType}
             segments={segments}
+            metricsById={metricsById}
+            bikeProfile={bikeProfile}
             onShowOnMap={handleShowOnMap}
             refreshKey={sync.status}
           />
@@ -277,6 +278,8 @@ export default function App() {
           onModelModeChange={handleModelModeChange}
           onRefitModel={() => loadModel({ refit: true })}
           onOpenSync={() => { setShowSettings(false); setView('sync'); }}
+          getValidToken={getValidToken}
+          onGearChanged={load}
         />
       )}
     </div>

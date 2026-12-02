@@ -86,11 +86,15 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
     >
       <div className="seg-card-header">
         <div className="seg-name" title={data.name}>
-          {explored && (
+          {explored && (details?.starred ? (
+            <span className="seg-new-tag" title="Favorit aus Strava — von dir noch nicht gefahren">
+              ★ Favorit
+            </span>
+          ) : (
             <span className="seg-new-tag" title="Aus der Bereichssuche — von dir noch nicht gefahren">
               Neu
             </span>
-          )}
+          ))}
           {data.name}
         </div>
         <div className="seg-star" onClick={(e) => e.stopPropagation()}>

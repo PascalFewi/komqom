@@ -18,6 +18,18 @@ function inBounds(segment, mapBounds) {
   return lat >= swLat && lat <= neLat && lng >= swLng && lng <= neLng;
 }
 
+/**
+ * Road shows the segments ridden on a road bike (see ROAD_EFFORT in the
+ * Worker's db.js). Segments found by an area search have no ride of the
+ * athlete's own to judge by, so they stay visible in both modes.
+ */
+export function ridesOnRoad(seg) {
+  if (seg.explored) return true;
+  const count = seg.details?.road_effort_count;
+  // An older Worker does not send the count: show everything rather than nothing.
+  return count == null || count > 0;
+}
+
 export function useRankedSegments(segments, {
   riderMass,
   genderType,
@@ -63,7 +75,7 @@ export function useRankedSegments(segments, {
         return false;
       }
 
-      if (bikeProfile === 'road' && seg.surface === 'unpaved') return false;
+      if (bikeProfile === 'road' && !ridesOnRoad(seg)) return false;
 
       if (range) {
         const value = metricValue(metrics, sortMode);
@@ -80,5 +92,11 @@ export function useRankedSegments(segments, {
 
   const visibleIds = useMemo(() => new Set(ranked.map((entry) => entry.id)), [ranked]);
 
-  return { ranked, visibleIds, metricBounds, total: measured.length };
+  // For the segment table: the same numbers as the cards, looked up by id.
+  const metricsById = useMemo(
+    () => new Map(measured.map((entry) => [entry.id, entry.metrics])),
+    [measured],
+  );
+
+  return { ranked, visibleIds, metricBounds, metricsById, total: measured.length };
 }
