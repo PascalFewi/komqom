@@ -18,6 +18,9 @@
  *   GET  /api/efforts                efforts usable as power estimates
  *   GET  /api/segments               every segment this athlete has ridden
  *   GET  /api/explore?bounds=s,w,n,e segments in a map area the athlete has not ridden
+ *   GET  /api/ridden-segments        lean table of every ridden segment, drawable or not
+ *   GET  /api/activities             the athlete's rides and what the sync got from each
+ *   GET  /api/activities/:id/efforts the athlete's own efforts on one ride
  *   GET  /api/segments/:id           cache-first detail lookup
  *   POST /api/segments/:id/refresh   force re-fetch (KOMs change; geometry doesn't)
  *
@@ -36,6 +39,7 @@ import {
   getAthlete, upsertAthlete, getSegment, upsertSegmentDetail, upsertAthleteSegment,
   listAthleteSegments, syncCounts,
   backfillSegmentBounds, exploreSegments, takeExploreSlot,
+  listRiddenSegments, listAthleteActivities, listActivityEfforts,
   listActivityMmp, listEstimationEfforts, saveAthleteModel,
 } from './lib/db.js';
 import {
@@ -112,6 +116,22 @@ export default {
       // ── Explore ────────────────────────────────────────────────────────
       if (parts[1] === 'explore' && !parts[2] && request.method === 'GET') {
         return await handleExplore(request, env, url);
+      }
+
+      // ── Overview pages ─────────────────────────────────────────────────
+      if (parts[1] === 'ridden-segments' && !parts[2] && request.method === 'GET') {
+        return await handleRiddenSegments(request, env);
+      }
+      if (parts[1] === 'activities' && request.method === 'GET') {
+        if (!parts[2]) return await handleActivities(request, env);
+
+        const activityId = Number(parts[2]);
+        if (!Number.isSafeInteger(activityId) || activityId <= 0) {
+          return json({ error: 'Invalid activity ID' }, 400);
+        }
+        if (parts[3] === 'efforts' && !parts[4]) {
+          return await handleActivityEfforts(request, env, activityId);
+        }
       }
 
       // ── Segments ───────────────────────────────────────────────────────
@@ -377,6 +397,29 @@ async function handleSegmentList(request, env) {
     syncCounts(env.DB, athleteId, windowStart(MODEL_WINDOW_DAYS)),
   ]);
   return json({ segments, counts });
+}
+
+// ─── Overview pages ────────────────────────────────────────────────────────
+// Read-only views of what the sync has stored for the caller. No Strava
+// requests, and every query is pinned to the caller's athlete id.
+
+async function handleRiddenSegments(request, env) {
+  const { athleteId } = await requireAthlete(request, env);
+  return json({ segments: await listRiddenSegments(env.DB, athleteId) });
+}
+
+async function handleActivities(request, env) {
+  const { athleteId } = await requireAthlete(request, env);
+  const [activities, counts] = await Promise.all([
+    listAthleteActivities(env.DB, athleteId),
+    syncCounts(env.DB, athleteId, windowStart(MODEL_WINDOW_DAYS)),
+  ]);
+  return json({ activities, counts });
+}
+
+async function handleActivityEfforts(request, env, activityId) {
+  const { athleteId } = await requireAthlete(request, env);
+  return json({ efforts: await listActivityEfforts(env.DB, athleteId, activityId) });
 }
 
 // ─── GET /api/explore ──────────────────────────────────────────────────────

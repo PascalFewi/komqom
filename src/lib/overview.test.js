@@ -1,0 +1,90 @@
+import { describe, it, expect } from 'vitest';
+import { toSegmentRow, sortRows, filterByName, formatGap, formatKm } from './overview.js';
+
+const row = (extra) => ({
+  id: 1, name: 'Albispass', distance: 3000, avg_grade: 6,
+  kom_time: '8:00', qom_time: '9:30', detail_fetched: 1,
+  effort_count: 4, last_effort_date: 1_750_000_000, pb_elapsed_time: 600,
+  ...extra,
+});
+
+describe('toSegmentRow', () => {
+  it('compares the best time against the KOM', () => {
+    const r = toSegmentRow(row());
+
+    expect(r.komSeconds).toBe(480);
+    expect(r.proximity).toBeCloseTo(80, 6);
+    expect(r.gapSeconds).toBe(120);
+    expect(r.holdsKom).toBe(false);
+  });
+
+  it('uses the QOM for the queen leaderboard', () => {
+    expect(toSegmentRow(row(), 'queen').gapSeconds).toBe(30);
+  });
+
+  it('marks a crown when the best time matches or beats the stored KOM', () => {
+    expect(toSegmentRow(row({ pb_elapsed_time: 480 })).holdsKom).toBe(true);
+    expect(toSegmentRow(row({ pb_elapsed_time: 470 })).gapSeconds).toBe(-10);
+  });
+
+  it('has no comparison while the detail is still pending', () => {
+    const r = toSegmentRow(row({ kom_time: null, qom_time: null, detail_fetched: 0 }));
+
+    expect(r.detailPending).toBe(true);
+    expect(r.proximity).toBe(null);
+    expect(r.gapSeconds).toBe(null);
+    expect(r.pbSeconds).toBe(600);   // the own time is still shown
+  });
+
+  it('names a segment that has no name', () => {
+    expect(toSegmentRow(row({ id: 7, name: '' })).name).toBe('Segment 7');
+  });
+});
+
+describe('sortRows', () => {
+  const rows = [
+    { name: 'b', proximity: 80 },
+    { name: 'c', proximity: null },
+    { name: 'a', proximity: 95 },
+  ];
+
+  it('sorts descending and ascending', () => {
+    expect(sortRows(rows, 'proximity', 'desc').map((r) => r.name)).toEqual(['a', 'b', 'c']);
+    expect(sortRows(rows, 'proximity', 'asc').map((r) => r.name)).toEqual(['b', 'a', 'c']);
+  });
+
+  it('keeps rows without a value last in both directions', () => {
+    expect(sortRows(rows, 'proximity', 'asc').at(-1).name).toBe('c');
+    expect(sortRows(rows, 'proximity', 'desc').at(-1).name).toBe('c');
+  });
+
+  it('sorts text and leaves the input alone', () => {
+    expect(sortRows(rows, 'name', 'asc').map((r) => r.name)).toEqual(['a', 'b', 'c']);
+    expect(rows[0].name).toBe('b');
+  });
+});
+
+describe('filterByName', () => {
+  const rows = [{ name: 'Albispass' }, { name: 'Sprint Seestrasse' }];
+
+  it('matches case-insensitively', () => {
+    expect(filterByName(rows, 'ALBIS')).toHaveLength(1);
+    expect(filterByName(rows, '  ')).toHaveLength(2);
+  });
+});
+
+describe('formatting', () => {
+  it('formats the gap to the KOM', () => {
+    expect(formatGap(42)).toBe('+42 s');
+    expect(formatGap(125)).toBe('+2:05');
+    expect(formatGap(-5)).toBe('−5 s');
+    expect(formatGap(0)).toBe('±0');
+    expect(formatGap(null)).toBe('—');
+  });
+
+  it('formats distances', () => {
+    expect(formatKm(400)).toBe('0.40 km');
+    expect(formatKm(3200)).toBe('3.2 km');
+    expect(formatKm(42000)).toBe('42 km');
+  });
+});

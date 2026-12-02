@@ -94,6 +94,23 @@ export function exploreArea(token, bounds, { limit } = {}) {
   return workerRequest(`/api/explore?${query}`, token);
 }
 
+// ─── Overview pages ─────────────────────────────────────────────────────────
+
+/** Every ridden segment as a lean table row — also those without detail yet. */
+export function getRiddenSegments(token) {
+  return workerRequest('/api/ridden-segments', token);
+}
+
+/** The athlete's rides with effort and segment counts, plus the queue sizes. */
+export function getActivities(token) {
+  return workerRequest('/api/activities', token);
+}
+
+/** The athlete's own efforts on one ride. */
+export function getActivityEfforts(token, activityId) {
+  return workerRequest(`/api/activities/${activityId}/efforts`, token);
+}
+
 export function getSegmentDetail(token, id) {
   return workerRequest(`/api/segments/${id}`, token);
 }

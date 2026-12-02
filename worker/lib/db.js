@@ -635,3 +635,90 @@ export async function syncCounts(db, athleteId, streamsSince = 0) {
     .bind(athleteId, streamsSince)
     .first();
 }
+
+// ─── overview: what the sync has stored, for the data pages ─────────────────
+//
+// Everything here is pinned to the caller's athlete id. The pages exist to
+// show an athlete their own data; no query reads another athlete's efforts.
+
+/**
+ * Every segment the athlete has ridden — including those whose detail has not
+ * been fetched yet, which the map list leaves out because it cannot draw them.
+ * Lean rows: no polyline, no elevation profile.
+ */
+export async function listRiddenSegments(db, athleteId) {
+  const { results } = await db
+    .prepare(`
+      SELECT s.id, s.name, s.distance, s.avg_grade, s.kom_time, s.qom_time,
+             s.detail_fetched, s.extracted_at,
+             e.effort_count, e.last_effort_date, e.best_kom_rank,
+             MIN(COALESCE(e.best_effort_time, ?),
+                 COALESCE(a.pr_elapsed_time, ?)) AS pb_elapsed_time
+      FROM segments s
+      JOIN (
+        SELECT segment_id,
+               MIN(elapsed_time) AS best_effort_time,
+               COUNT(*)          AS effort_count,
+               MAX(start_date)   AS last_effort_date,
+               MIN(kom_rank)     AS best_kom_rank
+        FROM segment_efforts
+        WHERE athlete_id = ?
+        GROUP BY segment_id
+      ) e ON e.segment_id = s.id
+      LEFT JOIN athlete_segments a
+        ON a.segment_id = s.id AND a.athlete_id = ?`)
+    .bind(NO_TIME, NO_TIME, athleteId, athleteId)
+    .all();
+
+  return results.map((r) => ({
+    ...r,
+    pb_elapsed_time: r.pb_elapsed_time === NO_TIME ? null : r.pb_elapsed_time,
+  }));
+}
+
+/** The athlete's rides, newest first, with what the sync got out of each. */
+export async function listAthleteActivities(db, athleteId, limit = 2000) {
+  const { results } = await db
+    .prepare(`
+      SELECT a.id, a.name, a.start_date, a.sport_type, a.distance, a.moving_time,
+             a.efforts_fetched,
+             COALESCE(e.effort_count, 0)  AS effort_count,
+             COALESCE(e.segment_count, 0) AS segment_count
+      FROM activities a
+      LEFT JOIN (
+        SELECT activity_id,
+               COUNT(*)                   AS effort_count,
+               COUNT(DISTINCT segment_id) AS segment_count
+        FROM segment_efforts
+        WHERE athlete_id = ?1
+        GROUP BY activity_id
+      ) e ON e.activity_id = a.id
+      WHERE a.athlete_id = ?1
+      ORDER BY a.start_date DESC, a.id DESC
+      LIMIT ?2`)
+    .bind(athleteId, limit)
+    .all();
+
+  return results;
+}
+
+/**
+ * The efforts one ride produced, in riding order. Empty for a ride that is not
+ * the caller's — the athlete id is part of the WHERE, not a later check.
+ */
+export async function listActivityEfforts(db, athleteId, activityId) {
+  const { results } = await db
+    .prepare(`
+      SELECT e.segment_id, e.start_date, e.elapsed_time, e.moving_time,
+             e.average_watts, e.device_watts, e.kom_rank, e.pr_rank,
+             s.name AS segment_name, s.distance, s.avg_grade,
+             s.kom_time, s.qom_time, s.detail_fetched
+      FROM segment_efforts e
+      LEFT JOIN segments s ON s.id = e.segment_id
+      WHERE e.athlete_id = ? AND e.activity_id = ?
+      ORDER BY e.start_date, e.segment_id`)
+    .bind(athleteId, activityId)
+    .all();
+
+  return results;
+}

@@ -53,7 +53,7 @@ function getAdjustedBounds(map, panelOffset) {
 
 export default function MapView({
   segments, activeId, onBoundsChange, onSegmentClick, visibleIds, panelOffset,
-  onExplore, exploreState,
+  onExplore, exploreState, focus,
 }) {
   // The current view, for the search button: whether it is small enough to
   // search, and whether it has moved since the last search.
@@ -222,6 +222,22 @@ export default function MapView({
       }
     }
   }, [activeId, segments]);
+
+  // ── Fly to a segment picked in the table ────────────────────────
+  // `focus` is { id, seq }: seq changes on every request, so picking the same
+  // segment twice flies there twice.
+  useEffect(() => {
+    const map = mapRef.current;
+    const layers = focus && layersRef.current[focus.id];
+    if (!map || !layers) return;
+
+    map.invalidateSize();
+    map.fitBounds(layers.polyline.getBounds(), {
+      paddingTopLeft: [60, 60],
+      paddingBottomRight: [60, 60 + panelOffsetRef.current],
+      maxZoom: 15,
+    });
+  }, [focus]);
 
   // ── Expose invalidateSize for parent (panel toggle) ─────────────
   // The parent can call this via a ref if needed; for now we also

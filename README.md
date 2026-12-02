@@ -256,6 +256,9 @@ npm test        # unit tests (Vitest)
 | `GET /api/efforts` | efforts usable as power estimates |
 | `GET /api/segments` | every segment you have ridden, with KOM/QOM and your PB |
 | `GET /api/explore?bounds=s,w,n,e` | segments in a map area you have *not* ridden — segment facts only |
+| `GET /api/ridden-segments` | lean table of every segment you have ridden, including those still waiting for details — the **Segmente** page |
+| `GET /api/activities` | your rides with effort and segment counts, plus the queue sizes — the **Sync** page |
+| `GET /api/activities/:id/efforts` | your own efforts on one ride; empty for a ride that is not yours |
 | `GET /api/segments/:id` | cache-first detail lookup |
 | `POST /api/segments/:id/refresh` | force re-fetch (KOMs change; geometry doesn't) |
 

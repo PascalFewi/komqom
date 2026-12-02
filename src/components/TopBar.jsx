@@ -75,7 +75,32 @@ function ModelToggle({ mode, onChange }) {
   );
 }
 
+const VIEWS = [
+  { key: 'map', label: 'Karte' },
+  { key: 'segments', label: 'Segmente' },
+  { key: 'sync', label: 'Sync' },
+];
+
+function ViewNav({ view, onChange }) {
+  return (
+    <nav className="topbar-type-toggle topbar-nav" aria-label="Ansicht">
+      {VIEWS.map(({ key, label }) => (
+        <button
+          key={key}
+          className={`topbar-type-btn ${view === key ? 'active' : ''}`}
+          aria-current={view === key ? 'page' : undefined}
+          onClick={() => onChange(key)}
+        >
+          {label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 export default function TopBar({
+  view,
+  onViewChange,
   segmentCount,
   onSettingsOpen,
   sync,
@@ -85,7 +110,10 @@ export default function TopBar({
 }) {
   return (
     <div className="topbar">
-      <div className="topbar-title">KOM QOM</div>
+      <div className="topbar-left">
+        <div className="topbar-title">KOM QOM</div>
+        {onViewChange && <ViewNav view={view} onChange={onViewChange} />}
+      </div>
 
       <div className="topbar-right">
         {sync && <SyncBadge sync={sync} />}

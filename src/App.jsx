@@ -10,6 +10,8 @@ import MapView from './components/MapView.jsx';
 import SegmentPanel from './components/SegmentPanel.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import StatusBar from './components/StatusBar.jsx';
+import SegmentTable from './components/SegmentTable.jsx';
+import SyncOverview from './components/SyncOverview.jsx';
 import {
   LS_GENDER_TYPE, LS_RIDER_MASS, LS_BIKE_PROFILE, LS_MODEL_MODE, LS_SORT_MODE,
 } from './lib/constants.js';
@@ -48,6 +50,10 @@ export default function App() {
   const [mapBounds, setMapBounds] = useState(null);
   const [displayError, setDisplayError] = useState(null);
   const [panelOffset, setPanelOffset] = useState(0);
+  // 'map' | 'segments' | 'sync'. The map stays mounted underneath the other
+  // two, so switching back is instant and it keeps its position.
+  const [view, setView] = useState('map');
+  const [focus, setFocus] = useState(null);
   const bootstrapped = useRef(false);
   const segmentCountRef = useRef(0);
 
@@ -161,6 +167,13 @@ export default function App() {
     })();
   }, [isAuthenticated]);
 
+  /** From a table row to that segment on the map. */
+  const handleShowOnMap = useCallback((id) => {
+    setActiveId(id);
+    setFocus((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+    setView('map');
+  }, [setActiveId]);
+
   const handleGenderChange = useCallback((gender) => {
     setGenderType(gender);
     localStorage.setItem(LS_GENDER_TYPE, gender);
@@ -188,6 +201,8 @@ export default function App() {
   return (
     <div className="app-screen">
       <TopBar
+        view={view}
+        onViewChange={setView}
         segmentCount={segmentCount}
         onSettingsOpen={() => setShowSettings(true)}
         sync={sync}
@@ -208,6 +223,7 @@ export default function App() {
           panelOffset={panelOffset}
           onExplore={explore}
           exploreState={exploreState}
+          focus={focus}
         />
 
         <SegmentPanel
@@ -224,6 +240,24 @@ export default function App() {
           onRangeChange={setRange}
           metricBounds={metricBounds}
         />
+
+        {view === 'segments' && (
+          <SegmentTable
+            getValidToken={getValidToken}
+            genderType={genderType}
+            segments={segments}
+            onShowOnMap={handleShowOnMap}
+            refreshKey={sync.status}
+          />
+        )}
+
+        {view === 'sync' && (
+          <SyncOverview
+            getValidToken={getValidToken}
+            genderType={genderType}
+            sync={sync}
+          />
+        )}
       </div>
 
       {showSettings && (
