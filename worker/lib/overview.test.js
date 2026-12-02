@@ -98,7 +98,10 @@ describe('listAthleteActivities', () => {
 
     expect(rides.map((r) => r.id)).toEqual([RIDE_A2, RIDE_A1]);
     expect(rides[0]).toMatchObject({ efforts_fetched: 0, effort_count: 0, segment_count: 0 });
-    expect(rides[1]).toMatchObject({ efforts_fetched: 1, effort_count: 3, segment_count: 2 });
+    // Segment 11 is only a seed: its detail is still pending, so the ride is not done yet.
+    expect(rides[1]).toMatchObject({
+      efforts_fetched: 1, effort_count: 3, segment_count: 2, details_pending: 1, profiles_pending: 1,
+    });
   });
 
   it('does not list another athlete\'s rides', async () => {

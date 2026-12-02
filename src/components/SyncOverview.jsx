@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { getActivities, getActivityEfforts } from '../lib/api.js';
 import { parseKomTime } from '../lib/segmentDifficulty.js';
 import { formatSeconds } from '../lib/segmentMetrics.js';
-import { formatKm, formatDay, formatGap } from '../lib/overview.js';
+import { formatKm, formatDay, formatGap, rideStatus } from '../lib/overview.js';
 
 /**
  * What the sync has done, ride by ride.
@@ -12,6 +12,12 @@ import { formatKm, formatDay, formatGap } from '../lib/overview.js';
  * been processed, how many efforts and segments each one produced, and, on
  * click, the efforts themselves.
  */
+
+const STATUS_TITLE = {
+  wait: 'Die Efforts dieser Fahrt sind noch nicht geholt.',
+  busy: 'Efforts sind geholt; KOM-Zeit, Route oder Höhenprofil einiger Segmente fehlen noch.',
+  done: 'Alle Segmente dieser Fahrt sind vollständig.',
+};
 
 function Tile({ label, value, hint }) {
   return (
@@ -111,7 +117,7 @@ export default function SyncOverview({ getValidToken, genderType, sync }) {
 
   const activities = data?.activities || [];
   const counts = data?.counts;
-  const processed = activities.filter((a) => a.efforts_fetched).length;
+  const finished = activities.filter((a) => rideStatus(a).key === 'done').length;
   const totalEfforts = activities.reduce((sum, a) => sum + a.effort_count, 0);
 
   return (
@@ -139,9 +145,11 @@ export default function SyncOverview({ getValidToken, genderType, sync }) {
         {data && (
           <div className="tiles">
             <Tile
-              label="Fahrten verarbeitet"
-              value={`${processed} / ${activities.length}`}
-              hint={counts?.efforts_pending > 0 ? `${counts.efforts_pending} in der Warteschlange` : 'alle verarbeitet'}
+              label="Fahrten fertig"
+              value={`${finished} / ${activities.length}`}
+              hint={counts?.efforts_pending > 0
+                ? `${counts.efforts_pending} warten auf ihre Efforts`
+                : finished < activities.length ? 'Efforts geholt, Segmente laden noch' : 'alles synchronisiert'}
             />
             <Tile label="Efforts" value={totalEfforts.toLocaleString('de-CH')} />
             <Tile
@@ -194,9 +202,10 @@ export default function SyncOverview({ getValidToken, genderType, sync }) {
                         </td>
                         <td>{formatKm(a.distance)}</td>
                         <td>
-                          {a.efforts_fetched
-                            ? <span className="tag tag-done">verarbeitet</span>
-                            : <span className="tag tag-wait">wartet</span>}
+                          {(() => {
+                            const st = rideStatus(a);
+                            return <span className={`tag tag-${st.key}`} title={STATUS_TITLE[st.key]}>{st.label}</span>;
+                          })()}
                         </td>
                         <td>{a.efforts_fetched ? a.effort_count : '—'}</td>
                         <td>{a.efforts_fetched ? a.segment_count : '—'}</td>

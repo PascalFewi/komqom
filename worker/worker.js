@@ -282,10 +282,12 @@ async function handleSyncStart(request, env) {
  * those efforts revealed, then their elevation profiles. One endpoint for all
  * of them so the client stays a single "call until done" loop.
  *
- * Strictly ordered: a segment has no detail until its effort is known, and no
- * profile until it has detail. Each phase only starts once the one before it
- * has drained, which also means a rate limit always stops the cheapest useful
- * work last.
+ * Order per step: efforts first (they reveal the segments), then *profiles*
+ * for segments that already have their detail, then the next batch of
+ * details. So details and profiles alternate and each segment is finished —
+ * route, KOM time and the integrated power model — soon after it appears,
+ * instead of every segment waiting on the average-grade formula until the
+ * last of thousands of details has been fetched. Same number of requests.
  */
 async function handleSyncStep(request, env) {
   const body = await readJson(request);
@@ -301,22 +303,22 @@ async function handleSyncStep(request, env) {
   const exhausted = (r) => r.processed === 0 && !r.rateLimited;
 
   if (exhausted(result)) {
-    phase = 'segments';
-    result = await fetchSegmentDetailsBatch({
+    phase = 'profiles';
+    result = await fetchSegmentProfilesBatch({
       db: env.DB, token, athleteId,
-      limit: Math.min(limit, SEGMENTS_PER_STEP), budget,
+      limit: Math.min(limit, PROFILES_PER_STEP), budget,
     });
 
-    // Phase 3 also "does work" by parking segments Strava won't serve.
-    if (exhausted(result) && !result.unavailable) {
-      phase = 'profiles';
-      result = await fetchSegmentProfilesBatch({
+    // A rejected or unavailable profile is progress, not an empty queue.
+    if (exhausted(result) && !result.unavailable && !result.rejected) {
+      phase = 'segments';
+      result = await fetchSegmentDetailsBatch({
         db: env.DB, token, athleteId,
-        limit: Math.min(limit, PROFILES_PER_STEP), budget,
+        limit: Math.min(limit, SEGMENTS_PER_STEP), budget,
       });
 
-      // Same again: a rejected profile is progress, not an empty queue.
-      if (exhausted(result) && !result.unavailable && !result.rejected) {
+      // Details also "do work" by parking segments Strava won't serve.
+      if (exhausted(result) && !result.unavailable) {
         phase = 'streams';
         result = await fetchActivityStreamsBatch({
           db: env.DB, token, athleteId,

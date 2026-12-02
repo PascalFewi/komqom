@@ -36,8 +36,9 @@ export const DEFAULT_PARAMS = {
   mass: 83,           // kg, rider + bike
   cda: 0.32,          // m²
   crr: 0.004,
-  vCoast: 60 / 3.6,   // above this nobody keeps pedalling
-  vMax: 70 / 3.6,     // crude stand-in for braking
+  vCoast: 55 / 3.6,   // above this nobody keeps pedalling
+  vMax: 60 / 3.6,     // speed cap on descents — a stand-in for braking, so a
+                      // steep downhill never "free-falls" into absurd speeds
   vMin: 0.5,          // never stall completely — v appears in a denominator
   maxSubStep: 2,      // m, integration step
 };

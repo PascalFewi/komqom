@@ -711,16 +711,25 @@ export async function listAthleteActivities(db, athleteId, limit = 2000) {
     .prepare(`
       SELECT a.id, a.name, a.start_date, a.sport_type, a.distance, a.moving_time,
              a.efforts_fetched,
-             COALESCE(e.effort_count, 0)  AS effort_count,
-             COALESCE(e.segment_count, 0) AS segment_count
+             COALESCE(e.effort_count, 0)    AS effort_count,
+             COALESCE(e.segment_count, 0)   AS segment_count,
+             COALESCE(e.details_pending, 0) AS details_pending,
+             COALESCE(e.profiles_pending, 0) AS profiles_pending
       FROM activities a
       LEFT JOIN (
-        SELECT activity_id,
-               COUNT(*)                   AS effort_count,
-               COUNT(DISTINCT segment_id) AS segment_count
-        FROM segment_efforts
-        WHERE athlete_id = ?1
-        GROUP BY activity_id
+        -- A ride is only done once its segments are: detail (route, KOM) and
+        -- elevation profile. Segments Strava refused (detail_fetched = -1)
+        -- count as done — they will never get more.
+        SELECT se.activity_id,
+               COUNT(*)                      AS effort_count,
+               COUNT(DISTINCT se.segment_id) AS segment_count,
+               COUNT(DISTINCT CASE WHEN s.detail_fetched = 0 THEN se.segment_id END) AS details_pending,
+               COUNT(DISTINCT CASE WHEN s.detail_fetched = 1 AND s.profile_fetched_at IS NULL
+                                   THEN se.segment_id END)                          AS profiles_pending
+        FROM segment_efforts se
+        LEFT JOIN segments s ON s.id = se.segment_id
+        WHERE se.athlete_id = ?1
+        GROUP BY se.activity_id
       ) e ON e.activity_id = a.id
       WHERE a.athlete_id = ?1
       ORDER BY a.start_date DESC, a.id DESC

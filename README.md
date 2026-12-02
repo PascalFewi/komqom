@@ -38,7 +38,7 @@ m · v · dv/ds = P·η/v − m·g·sin θ − m·g·Crr·cos θ − ½·ρ·CdA
 
 This replaces an earlier shortcut, which plugged the *average* grade and *average* speed into the same forces. That shortcut is systematically wrong on anything but a steady climb:
 
-- **Descents don't pay you back.** On average grade, a −5 % kilometre cancels a +5 % one. A rider can't store that energy; they coast.
+- **Descents don't pay you back.** On average grade, a −5 % kilometre cancels a +5 % one. A rider can't store that energy; they coast. In the simulation nobody pedals above 55 km/h, and speed is capped at 60 km/h as a stand-in for braking. A KOM/QOM averaging more than that is treated as not physically explainable and gets no score.
 - **Air drag grows with the cube of speed.** Averaging speed first always underestimates it.
 
 On rolling terrain the two disagree by 20 % or more. On a constant climb they agree within 2 %, which [`powerModel.test.js`](src/lib/powerModel.test.js) checks.

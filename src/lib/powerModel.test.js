@@ -150,3 +150,23 @@ describe('simulateTime', () => {
     expect(requiredPower(100, [], PARAMS)).toBe(null);
   });
 });
+
+describe('descents are capped at 60 km/h', () => {
+  // 2 km at −8 %: gravity alone would carry a rider well past 60 km/h.
+  const steepDescent = Array.from({ length: 200 }, () => ({ ds: 10, grade: -0.08 }));
+
+  it('never lets the simulated rider go faster than 60 km/h', () => {
+    expect(steadyStateSpeed(0, -0.15, PARAMS) * 3.6).toBeLessThanOrEqual(60 + 1e-9);
+    // Coasting the whole way takes at least as long as riding it at 60 km/h.
+    expect(simulateTime(0, steepDescent, PARAMS)).toBeGreaterThanOrEqual(2000 / (60 / 3.6) - 1e-6);
+  });
+
+  it('treats a KOM faster than 60 km/h on average as not physically explainable', () => {
+    const komAt65 = 2000 / (65 / 3.6);
+    expect(requiredPower(komAt65, steepDescent, PARAMS)).toBe(null);
+  });
+
+  it('needs no power for a descent KOM a coasting rider beats', () => {
+    expect(requiredPower(2000 / (40 / 3.6), steepDescent, PARAMS)).toBe(0);
+  });
+});

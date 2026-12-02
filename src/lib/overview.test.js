@@ -106,3 +106,27 @@ describe('table row extras', () => {
     expect(toSegmentRow(row()).wattRequired).toBe(null);
   });
 });
+
+describe('table filters', () => {
+  const byKey = async (key) => (await import('./overview.js')).TABLE_FILTERS.find((f) => f.key === key);
+
+  const rows = [
+    toSegmentRow(row({ id: 1, pb_elapsed_time: 470 })),                       // holds the KOM
+    toSegmentRow(row({ id: 2, best_kom_rank: 3 })),                            // 3rd at the time
+    toSegmentRow(row({ id: 3, best_kom_rank: 8 })),                            // 8th
+    toSegmentRow(row({ id: 4 })),                                              // no place
+    toSegmentRow(row({ id: 5, effort_count: null, pb_elapsed_time: null, starred: 1 })), // favourite, never ridden
+  ];
+  const ids = (f) => rows.filter(f.test).map((r) => r.id);
+
+  it('narrows to crowns and top places', async () => {
+    expect(ids(await byKey('kom'))).toEqual([1]);
+    expect(ids(await byKey('top3'))).toEqual([1, 2]);
+    expect(ids(await byKey('top10'))).toEqual([1, 2, 3]);
+  });
+
+  it('shows never-ridden segments only under favourites', async () => {
+    expect(ids(await byKey('all'))).toEqual([1, 2, 3, 4]);
+    expect(ids(await byKey('favorites'))).toEqual([5]);
+  });
+});

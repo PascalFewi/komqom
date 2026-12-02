@@ -187,8 +187,9 @@ export function useSync(getValidToken, { onSegmentsChanged } = {}) {
 
       // ── Phases 2 and 3: efforts, then segment details ───────────────
       let sawSegments = false;
-      let lastRemaining = Infinity;
-      let lastPhase = null;
+      // Last seen queue length per phase. Profiles and details alternate step
+      // by step, so each phase is compared with its own previous turn.
+      const lastQueue = {};
       let limitIndex = 0;
 
       for (;;) {
@@ -233,11 +234,11 @@ export function useSync(getValidToken, { onSegmentsChanged } = {}) {
         // every ride processed in the efforts phase reveals dozens of segments,
         // so the total grows while the sync is doing exactly what it should.
         const own = phaseQueue(result);
-        if (result.phase === lastPhase && own >= lastRemaining) {
+        if (lastQueue[result.phase] != null && own >= lastQueue[result.phase]
+            && !(result.processed > 0)) {
           throw new Error(`Sync stalled in phase ${result.phase} at ${own} remaining`);
         }
-        lastPhase = result.phase;
-        lastRemaining = own;
+        lastQueue[result.phase] = own;
       }
 
       setPhase(null);
