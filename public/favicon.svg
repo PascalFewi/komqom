@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640">
+  <!-- KOMQOM mark from public/komqom_berge.svg, white on an orange tile. -->
+  <rect width="640" height="640" rx="140" fill="#FC5200"/>
+  <g transform="translate(64 216) scale(0.8)" fill="#FFFFFF">
+    <path d="M166 91 L142 22 L214 62 L270 0 L326 56 L398 12 L369 86 L326 101 L270 62 L209 104 Z"/>
+    <path d="M0 214 L270 105 L337 145 L302 157 L270 137 Z"/>
+    <path d="M270 170 L386 112 L640 210 L385 143 Z"/>
+    <path d="M178 186 Q384 165 640 230 Q405 202 178 186 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 260" role="img" aria-label="KOMQOM Bergsymbol">
+  <g fill="#FFFFFF">
+    <!-- stilisierte Gipfelkrone -->
+    <path d="M166 91 L142 22 L214 62 L270 0 L326 56 L398 12 L369 86 L326 101 L270 62 L209 104 Z"/>
+    <!-- linker Bergrücken -->
+    <path d="M0 214 L270 105 L337 145 L302 157 L270 137 Z"/>
+    <!-- rechter Bergrücken -->
+    <path d="M270 170 L386 112 L640 210 L385 143 Z"/>
+    <!-- geschwungene Grundlinie -->
+    <path d="M178 186 Q384 165 640 230 Q405 202 178 186 Z"/>
+  </g>
+</svg>

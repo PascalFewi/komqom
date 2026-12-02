@@ -221,9 +221,10 @@ describe('other athletes\' efforts never leave the database', () => {
     // segment_efforts or athlete_segments.
     expect(Object.keys(row).sort()).toEqual(segmentColumns.sort());
 
-    const serialized = JSON.stringify(row);
-    expect(serialized).not.toContain('431');
-    expect(serialized).not.toContain('417');
+    // Compare values, not text: a substring check also matched the current
+    // timestamp in extracted_at whenever it happened to contain "431".
+    expect(Object.values(row)).not.toContain(431);
+    expect(Object.values(row)).not.toContain(417);
     expect(row).not.toHaveProperty('pb_elapsed_time');
     expect(row).not.toHaveProperty('effort_count');
     expect(row).not.toHaveProperty('athlete_id');
@@ -309,7 +310,7 @@ describe('GET /api/explore', () => {
     expect(res.status).toBe(200);
     expect(body.segments.map((s) => s.id)).toEqual([10]);
     expect(body.truncated).toBe(false);
-    expect(JSON.stringify(body)).not.toContain('431');
+    expect(body.segments.flatMap((seg) => Object.values(seg))).not.toContain(431);
   });
 
   it('refuses a missing or malformed area', async () => {

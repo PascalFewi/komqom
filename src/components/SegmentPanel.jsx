@@ -3,7 +3,11 @@ import SegmentCard from './SegmentCard.jsx';
 import RangeFilter from './RangeFilter.jsx';
 import { SORT_MODES } from '../lib/segmentMetrics.js';
 
-const SCROLL_AMOUNT = 252; // card width + gap
+const CARD_GAP = 12; // px, matches .panel-scroll gap
+
+// The map's sort modes. KOM-Nähe lives in the segment table only: on the map
+// it hid every segment without a time of your own.
+const MAP_SORT_MODES = Object.values(SORT_MODES).filter((m) => m.key !== 'proximity');
 
 /**
  * The ranked segment list.
@@ -59,14 +63,20 @@ export default function SegmentPanel({
   useEffect(() => {
     if (activeId && scrollRef.current) {
       const card = scrollRef.current.querySelector(`[data-seg-id="${activeId}"]`);
-      card?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      card?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
       setTimeout(updateArrows, 400);
     }
   }, [activeId]);
 
+  // One card per click. Card width follows the screen (see .seg-slot), so it
+  // is measured rather than assumed; scroll snapping lands on a whole card.
   function scrollBy(dir) {
-    scrollRef.current?.scrollBy({ left: dir * SCROLL_AMOUNT, behavior: 'smooth' });
-    setTimeout(updateArrows, 350);
+    const el = scrollRef.current;
+    if (!el) return;
+    const slot = el.querySelector('.seg-slot');
+    const step = slot ? slot.offsetWidth + CARD_GAP : el.clientWidth;
+    el.scrollBy({ left: dir * step, behavior: 'smooth' });
+    setTimeout(updateArrows, 400);
   }
 
   const mode = SORT_MODES[sortMode] || SORT_MODES.beatability;
@@ -75,7 +85,7 @@ export default function SegmentPanel({
     <div className="panel" ref={panelRef}>
       <div className="panel-toolbar">
         <div className="topbar-type-toggle">
-          {Object.values(SORT_MODES).map((option) => (
+          {MAP_SORT_MODES.map((option) => (
             <button
               key={option.key}
               className={`topbar-type-btn ${sortMode === option.key ? 'active' : ''}`}
@@ -93,14 +103,32 @@ export default function SegmentPanel({
           value={range}
           onChange={onRangeChange}
         />
+
+        {/* In the toolbar, not over the cards: the cards fill the row edge to
+            edge, so floating arrows would cover their content. */}
+        {(canLeft || canRight) && (
+          <div className="panel-nav">
+            <button
+              className="panel-arrow"
+              onClick={() => scrollBy(-1)}
+              disabled={!canLeft}
+              aria-label="Vorherige Segmente"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6" /></svg>
+            </button>
+            <button
+              className="panel-arrow"
+              onClick={() => scrollBy(1)}
+              disabled={!canRight}
+              aria-label="Weitere Segmente"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="panel-row">
-        <button
-          className={`panel-arrow panel-arrow-left ${canLeft ? '' : 'panel-arrow-hidden'}`}
-          onClick={() => scrollBy(-1)}
-        >&lt;</button>
-
         <div className="panel-scroll" ref={scrollRef} onScroll={updateArrows}>
           {loading && ranked.length === 0 ? (
             <div className="status-msg">
@@ -116,7 +144,7 @@ export default function SegmentPanel({
             </div>
           ) : (
             ranked.map(({ id, seg, metrics }) => (
-              <div key={id} data-seg-id={id}>
+              <div key={id} data-seg-id={id} className="seg-slot">
                 <SegmentCard
                   segment={seg}
                   metrics={metrics}
@@ -130,11 +158,6 @@ export default function SegmentPanel({
             ))
           )}
         </div>
-
-        <button
-          className={`panel-arrow panel-arrow-right ${canRight ? '' : 'panel-arrow-hidden'}`}
-          onClick={() => scrollBy(1)}
-        >&gt;</button>
       </div>
     </div>
   );

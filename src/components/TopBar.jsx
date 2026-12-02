@@ -113,17 +113,24 @@ export default function TopBar({
 }) {
   return (
     <div className="topbar">
+      {/* Three columns: what you look at and with which bike on the left, the
+          name dead centre, status and settings on the right. */}
       <div className="topbar-left">
-        <div className="topbar-title">KOM QOM</div>
         {onViewChange && <ViewNav view={view} onChange={onViewChange} />}
+        {onBikeProfileChange && (
+          <BikeToggle profile={bikeProfile} onChange={onBikeProfileChange} />
+        )}
+      </div>
+
+      <div className="topbar-title">
+        <span className="logo">
+          <img src="/komqom_berge.svg" alt="" className="logo-mark" />
+          <span className="logo-text">KOM QOM</span>
+        </span>
       </div>
 
       <div className="topbar-right">
         {sync && <SyncBadge sync={sync} />}
-
-        {onBikeProfileChange && (
-          <BikeToggle profile={bikeProfile} onChange={onBikeProfileChange} />
-        )}
 
         <span className="topbar-badge">
           {segmentCount} Segment{segmentCount !== 1 ? 'e' : ''}

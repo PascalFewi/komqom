@@ -88,7 +88,7 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
 
   return (
     <div
-      className={`seg-card ${isActive ? 'active' : ''} ${!hasPb ? 'seg-card-nopb' : ''}`}
+      className={`seg-card ${isActive ? 'active' : ''}`}
       onClick={onClick}
     >
       <div className="seg-card-header">
@@ -141,7 +141,9 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
         />
       </div>
 
-      {isValid && (
+      {/* Always there, so every card has the same rows: the time is known even
+          when the power is not. */}
+      {isValid ? (
         <div
           className="seg-difficulty-bar"
           style={{ backgroundColor: difficultyClass.color + '4D' }}
@@ -149,6 +151,13 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
         >
           ~ {komPower.toFixed(0)} W  für {komQomTime}
           {method === 'average-grade' && <span className="seg-method-mark">Ø</span>}
+        </div>
+      ) : (
+        <div
+          className="seg-difficulty-bar seg-difficulty-unknown"
+          title={note === 'implausible' ? NO_MODEL_HINT : NEEDS_PROFILE_HINT}
+        >
+          ? W  für {komQomTime}
         </div>
       )}
 
@@ -176,6 +185,9 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
         </div>
       )}
 
+      {/* Footer pinned to the bottom: cards share one height (the tallest in
+          the row), so the extra space goes above the footer, not below it. */}
+      <div className="seg-card-footer">
       {extractedStr && (
         <div className="seg-extracted">
           <span className="seg-extracted-date">Aktualisiert: {extractedStr}</span>
@@ -203,6 +215,7 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
           View on Strava
         </a>
       )}
+      </div>
     </div>
   );
 }

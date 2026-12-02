@@ -42,7 +42,11 @@ export default function App() {
     () => localStorage.getItem(LS_MODEL_MODE) || 'reference'
   );
   const [sortMode, setSortMode] = useState(
-    () => localStorage.getItem(LS_SORT_MODE) || 'beatability'
+    // KOM-Nähe is no longer a map mode (it is a view in the segment table).
+    () => {
+      const stored = localStorage.getItem(LS_SORT_MODE);
+      return stored && stored !== 'proximity' ? stored : 'beatability';
+    }
   );
   const [range, setRange] = useState(null);
   const [stravaWeight, setStravaWeight] = useState(null);

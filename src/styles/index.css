@@ -178,9 +178,10 @@ body {
 
 .topbar {
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;   /* equal sides keep the title centred */
   align-items: center;
-  justify-content: space-between;
+  column-gap: 16px;
   padding: 0 20px;
   height: 52px;
   background: var(--bg-panel);
@@ -414,11 +415,13 @@ body {
   pointer-events: none;
 }
 
-/* The panel itself must not capture map drags — only its controls do. */
+/* The panel itself must not capture map drags — only its controls do.
+   The arrows float over the ends of the carousel instead of taking a strip
+   of their own, so the cards use the full width. */
 .panel-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
 }
 
 .panel-row > * {
@@ -430,7 +433,7 @@ body {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 0 28px;      /* line up with the cards, past the arrows */
+  padding: 0;           /* line up with the cards */
   pointer-events: none;
 }
 
@@ -453,31 +456,51 @@ body {
   display: none;
 }
 
+/* Previous / next, as a pair at the right end of the toolbar. */
+.panel-nav {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
 .panel-arrow {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  background: transparent;
-  border: none;
-  color: var(--text-muted);
-  font-size: 18px;
-  font-family: 'DM Mono', monospace;
-  cursor: pointer;
+  width: 36px;
+  height: 36px;
+  padding: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: color 0.15s;
-  padding: 0;
-  line-height: 1;
-}
-
-.panel-arrow:hover {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 50%;
+  background: var(--bg-panel);
   color: var(--text-primary);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s, border-color 0.15s, color 0.15s, transform 0.15s;
 }
 
-.panel-arrow-hidden {
-  opacity: 0;
-  pointer-events: none;
+.panel-arrow:hover:not(:disabled) {
+  background: var(--bg-card);
+  border-color: rgba(252, 82, 0, 0.6);
+  color: var(--accent);
+}
+
+.panel-arrow:active:not(:disabled) { transform: scale(0.94); }
+
+.panel-arrow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.panel-arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
+  box-shadow: none;
+}
+
+/* Touch screens swipe the carousel. */
+@media (hover: none) {
+  .panel-nav { display: none; }
 }
 
 /* ── Segment Cards ────────────────────────────── */
@@ -1094,10 +1117,6 @@ body {
 }
 
 /* A segment you have never timed cannot be ranked by proximity. */
-.seg-card-nopb {
-  opacity: 0.62;
-}
-
 .seg-wattgap {
   margin-top: 6px;
   font-size: 11px;
@@ -1810,3 +1829,100 @@ td > .tag:first-child { margin-left: 0; }
 }
 
 .tag-rank { background: rgba(59, 130, 246, 0.16); color: var(--blue); }
+
+/* ── Carousel: whole cards only ────────────────────
+   Card width follows the screen so a whole number of cards fills the row —
+   nothing is cut off at the edge — and scrolling snaps to whole cards.
+   --cards is how many fit; the width falls out of it. */
+
+.panel-scroll {
+  --cards: 1;
+  scroll-snap-type: x mandatory;
+  align-items: stretch;
+}
+
+@media (min-width: 560px)  { .panel-scroll { --cards: 2; } }
+@media (min-width: 820px)  { .panel-scroll { --cards: 3; } }
+@media (min-width: 1080px) { .panel-scroll { --cards: 4; } }
+@media (min-width: 1340px) { .panel-scroll { --cards: 5; } }
+@media (min-width: 1600px) { .panel-scroll { --cards: 6; } }
+
+.seg-slot {
+  flex: 0 0 calc((100% - (var(--cards) - 1) * 12px) / var(--cards));
+  display: flex;               /* lets the card fill the slot's full height */
+  scroll-snap-align: start;
+}
+
+.seg-slot > .seg-card {
+  width: 100%;
+  flex: 1;
+}
+
+/* Every card the same height: the row stretches them to the tallest, and the
+   footer takes the slack so the content rows stay aligned card to card. */
+.seg-card-footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Power unknown — no profile yet, or a time the model cannot explain. */
+.seg-difficulty-unknown {
+  background-color: rgba(255, 255, 255, 0.06);
+  color: var(--text-muted);
+}
+
+/* ── Top bar: three columns ── */
+
+.topbar-left { justify-self: start; }
+.topbar-title { justify-self: center; white-space: nowrap; }
+.topbar-right { justify-self: end; }
+
+/* Below this the two sides need the room; the name gives way first. */
+@media (max-width: 1000px) {
+  .topbar { grid-template-columns: auto 1fr; }
+  .topbar-title { display: none; }
+}
+
+/* Phone and narrow tablet: one row is not enough. Views, status and settings on top; the bike
+   switch on a second line. The left group dissolves so its two parts can be
+   placed separately. */
+@media (max-width: 820px) {
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    height: auto;
+    gap: 8px;
+    padding: 8px 14px;
+  }
+
+  .topbar-left { display: contents; }
+  .topbar-left > .topbar-nav { order: 1; }
+  .topbar-right { order: 2; margin-left: auto; }
+  .topbar-left > [aria-label="Rad"] { order: 3; }
+}
+
+/* ── Logo: the mark and the name ── */
+
+.logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  line-height: 1;
+}
+
+.logo-mark {
+  height: 22px;          /* 640 × 260 artwork → about 54 px wide */
+  width: auto;
+  flex-shrink: 0;
+}
+
+.logo-text {
+  font-family: 'DM Sans', sans-serif;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  color: #fff;
+}
