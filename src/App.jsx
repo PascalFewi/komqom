@@ -48,7 +48,6 @@ export default function App() {
       return stored && stored !== 'proximity' ? stored : 'beatability';
     }
   );
-  const [range, setRange] = useState(null);
   const [stravaWeight, setStravaWeight] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [mapBounds, setMapBounds] = useState(null);
@@ -97,22 +96,18 @@ export default function App() {
   // Comparing against the athlete's own curve only makes sense once one exists.
   const activeModel = modelMode === 'me' && athleteModel.isReady ? athleteModel.model : null;
 
-  const { ranked, visibleIds, metricBounds, metricsById } = useRankedSegments(segments, {
+  const { ranked, visibleIds, metricsById } = useRankedSegments(segments, {
     riderMass,
     genderType,
     bikeProfile,
     model: activeModel,
     sortMode,
-    range,
     mapBounds,
   });
 
   const handleSortModeChange = useCallback((mode) => {
     setSortMode(mode);
     localStorage.setItem(LS_SORT_MODE, mode);
-    // The two metrics live on different scales, so a range carried across would
-    // filter out everything.
-    setRange(null);
   }, []);
 
   const handleModelModeChange = useCallback((mode) => {
@@ -239,9 +234,6 @@ export default function App() {
           onHeightChange={setPanelOffset}
           sortMode={sortMode}
           onSortModeChange={handleSortModeChange}
-          range={range}
-          onRangeChange={setRange}
-          metricBounds={metricBounds}
         />
 
         {view === 'segments' && (

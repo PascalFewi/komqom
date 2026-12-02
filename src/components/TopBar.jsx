@@ -124,7 +124,7 @@ export default function TopBar({
 
       <div className="topbar-title">
         <span className="logo">
-          <img src="/komqom_berge.svg" alt="" className="logo-mark" />
+          <span className="logo-mark" aria-hidden="true" />
           <span className="logo-text">KOM QOM</span>
         </span>
       </div>

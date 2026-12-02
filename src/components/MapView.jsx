@@ -185,7 +185,7 @@ export default function MapView({
   }, [segments, onSegmentClick]);
 
   // ── Show only what the panel is listing ─────────────────────────
-  // The map and the list must agree: the same bike profile, metric range and
+  // The map and the list must agree: the same bike profile, sort mode and
   // ranking decide both, and that decision is made once in useRankedSegments.
   useEffect(() => {
     const map = mapRef.current;

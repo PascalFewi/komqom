@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { getSegmentMetrics, metricValue, compareByMode, SORT_MODES } from '../lib/segmentMetrics.js';
+import { getSegmentMetrics, compareByMode, SORT_MODES } from '../lib/segmentMetrics.js';
 
 /**
  * Ranks and filters the segment list once, for both the panel and the map.
@@ -36,7 +36,6 @@ export function useRankedSegments(segments, {
   bikeProfile,
   model,
   sortMode = 'beatability',
-  range = null,
   mapBounds = null,
 }) {
   // Metrics depend only on the segment and the rider — not on the map view — so
@@ -46,19 +45,6 @@ export function useRankedSegments(segments, {
     seg,
     metrics: getSegmentMetrics(seg, { riderMass, genderType, bikeProfile, model }),
   })), [segments, riderMass, genderType, bikeProfile, model]);
-
-  // The slider's endpoints come from the whole library, not the current view,
-  // so the handles do not jump around while panning.
-  const metricBounds = useMemo(() => {
-    const modeFilter = SORT_MODES[sortMode]?.filter;
-    const values = measured
-      .filter((entry) => !modeFilter || modeFilter(entry.metrics))
-      .map((entry) => metricValue(entry.metrics, sortMode))
-      .filter((v) => v != null && Number.isFinite(v));
-
-    if (!values.length) return null;
-    return [Math.floor(Math.min(...values)), Math.ceil(Math.max(...values))];
-  }, [measured, sortMode]);
 
   const ranked = useMemo(() => {
     const modeFilter = SORT_MODES[sortMode]?.filter;
@@ -77,18 +63,11 @@ export function useRankedSegments(segments, {
 
       if (bikeProfile === 'road' && !ridesOnRoad(seg)) return false;
 
-      if (range) {
-        const value = metricValue(metrics, sortMode);
-        // Segments the active metric cannot rank stay visible — they are shown
-        // greyed out at the end rather than silently disappearing.
-        if (value != null && (value < range[0] || value > range[1])) return false;
-      }
-
       return true;
     });
 
     return visible.sort((a, b) => compareByMode(a.metrics, b.metrics, sortMode));
-  }, [measured, mapBounds, bikeProfile, range, sortMode]);
+  }, [measured, mapBounds, bikeProfile, sortMode]);
 
   const visibleIds = useMemo(() => new Set(ranked.map((entry) => entry.id)), [ranked]);
 
@@ -98,5 +77,5 @@ export function useRankedSegments(segments, {
     [measured],
   );
 
-  return { ranked, visibleIds, metricBounds, metricsById, total: measured.length };
+  return { ranked, visibleIds, metricsById, total: measured.length };
 }

@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
 import SegmentCard from './SegmentCard.jsx';
-import RangeFilter from './RangeFilter.jsx';
 import { SORT_MODES } from '../lib/segmentMetrics.js';
 
 const CARD_GAP = 12; // px, matches .panel-scroll gap
@@ -25,9 +24,6 @@ export default function SegmentPanel({
   onHeightChange,
   sortMode,
   onSortModeChange,
-  range,
-  onRangeChange,
-  metricBounds,
 }) {
   const scrollRef = useRef(null);
   const panelRef = useRef(null);
@@ -79,8 +75,6 @@ export default function SegmentPanel({
     setTimeout(updateArrows, 400);
   }
 
-  const mode = SORT_MODES[sortMode] || SORT_MODES.beatability;
-
   return (
     <div className="panel" ref={panelRef}>
       <div className="panel-toolbar">
@@ -95,14 +89,6 @@ export default function SegmentPanel({
             </button>
           ))}
         </div>
-
-        <RangeFilter
-          label={mode.label}
-          unit={mode.unit}
-          bounds={metricBounds}
-          value={range}
-          onChange={onRangeChange}
-        />
 
         {/* In the toolbar, not over the cards: the cards fill the row edge to
             edge, so floating arrows would cover their content. */}
