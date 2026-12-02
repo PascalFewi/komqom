@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { getSegmentMetrics, metricValue, compareByMode } from '../lib/segmentMetrics.js';
+import { getSegmentMetrics, metricValue, compareByMode, SORT_MODES } from '../lib/segmentMetrics.js';
 
 /**
  * Ranks and filters the segment list once, for both the panel and the map.
@@ -38,7 +38,9 @@ export function useRankedSegments(segments, {
   // The slider's endpoints come from the whole library, not the current view,
   // so the handles do not jump around while panning.
   const metricBounds = useMemo(() => {
+    const modeFilter = SORT_MODES[sortMode]?.filter;
     const values = measured
+      .filter((entry) => !modeFilter || modeFilter(entry.metrics))
       .map((entry) => metricValue(entry.metrics, sortMode))
       .filter((v) => v != null && Number.isFinite(v));
 
@@ -47,8 +49,17 @@ export function useRankedSegments(segments, {
   }, [measured, sortMode]);
 
   const ranked = useMemo(() => {
+    const modeFilter = SORT_MODES[sortMode]?.filter;
+
     const visible = measured.filter(({ seg, metrics }) => {
-      if (!inBounds(seg, mapBounds)) return false;
+      // "Meine KOMs" is a ranking of everything held, wherever it is — the map
+      // view must not hide a crown just because it is in another valley.
+      if (modeFilter) {
+        if (!modeFilter(metrics)) return false;
+      } else if (!inBounds(seg, mapBounds)) {
+        return false;
+      }
+
       if (bikeProfile === 'road' && seg.surface === 'unpaved') return false;
 
       if (range) {

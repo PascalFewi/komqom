@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { decodePolyline } from '../lib/polyline.js';
 import {
@@ -8,11 +8,14 @@ import {
   DEFAULT_ZOOM,
   COLOR_DEFAULT,
   COLOR_ACTIVE,
+  COLOR_EXPLORED,
+  EXPLORED_DASH,
   COLOR_MARKER_STROKE,
   SEGMENT_WEIGHT,
   SEGMENT_OPACITY,
   MOVE_DEBOUNCE,
 } from '../lib/constants.js';
+import { isSearchable } from '../lib/geoBounds.js';
 
 /**
  * Leaflet map component.
@@ -24,9 +27,10 @@ import {
  * - Highlight active segment
  * - Emit bounds on map move (debounced), for the panel's client-side filter
  *
- * Segments are no longer fetched per map view (that needed /segments/explore),
- * so there is no minimum zoom and no "search here": everything the athlete has
- * ridden is already loaded, and moving the map only changes what is listed.
+ * The athlete's own segments are all loaded up front, so moving the map only
+ * changes what is listed. Segments they have NOT ridden come from our own area
+ * search (GET /api/explore), and only when the "search this area" button is
+ * pressed — never on map movement.
  *
  * Props:
  * - segments: { [id]: { data, details } } — everything that could be drawn
@@ -34,6 +38,8 @@ import {
  * - activeId: currently highlighted segment ID
  * - onBoundsChange(bounds): called with [SW_lat, SW_lng, NE_lat, NE_lng]
  * - onSegmentClick(id): called when a segment is clicked on the map
+ * - onExplore(bounds): run an area search for the current view
+ * - exploreState: { status: 'idle'|'loading'|'done'|'error', message }
  */
 function getAdjustedBounds(map, panelOffset) {
   const b = map.getBounds();
@@ -45,7 +51,14 @@ function getAdjustedBounds(map, panelOffset) {
   return [adjustedSouth, b.getWest(), b.getNorth(), b.getEast()];
 }
 
-export default function MapView({ segments, activeId, onBoundsChange, onSegmentClick, visibleIds, panelOffset }) {
+export default function MapView({
+  segments, activeId, onBoundsChange, onSegmentClick, visibleIds, panelOffset,
+  onExplore, exploreState,
+}) {
+  // The current view, for the search button: whether it is small enough to
+  // search, and whether it has moved since the last search.
+  const [viewBounds, setViewBounds] = useState(null);
+  const [searchedBounds, setSearchedBounds] = useState(null);
   const mapRef = useRef(null);         // Leaflet Map instance
   const containerRef = useRef(null);   // DOM element
   const layersRef = useRef({});        // segmentId -> { polyline, marker }
@@ -73,7 +86,9 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
     map.on('moveend', () => {
       clearTimeout(debounceRef.current);
       debounceRef.current = setTimeout(() => {
-        boundsCallbackRef.current(getAdjustedBounds(map, panelOffsetRef.current));
+        const bounds = getAdjustedBounds(map, panelOffsetRef.current);
+        setViewBounds(bounds);
+        boundsCallbackRef.current(bounds);
       }, MOVE_DEBOUNCE);
     });
 
@@ -81,7 +96,10 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
 
     // Trigger initial load
     setTimeout(() => {
-      boundsCallbackRef.current(getAdjustedBounds(map, panelOffsetRef.current));
+      if (!mapRef.current) return;
+      const bounds = getAdjustedBounds(map, panelOffsetRef.current);
+      setViewBounds(bounds);
+      boundsCallbackRef.current(bounds);
     }, 600);
 
     return () => {
@@ -101,19 +119,30 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
 
     // Add new segments
     for (const [id, seg] of Object.entries(segments)) {
-      if (layersRef.current[id]) continue; // already drawn
+      const explored = !!seg.explored;
+      const existing = layersRef.current[id];
+
+      if (existing) {
+        if (existing.explored === explored) continue; // already drawn
+        // Found by a search, then ridden: redraw it as one of the athlete's own.
+        existing.polyline.remove();
+        existing.marker.remove();
+        delete layersRef.current[id];
+      }
 
       const coords = decodePolyline(seg.data.points);
+      const color = explored ? COLOR_EXPLORED : COLOR_DEFAULT;
 
       const polyline = L.polyline(coords, {
-        color: COLOR_DEFAULT,
+        color,
         weight: SEGMENT_WEIGHT,
         opacity: SEGMENT_OPACITY,
+        dashArray: explored ? EXPLORED_DASH : null,
       }).addTo(map);
 
       const marker = L.circleMarker(seg.data.start_latlng, {
         radius: 5,
-        fillColor: COLOR_DEFAULT,
+        fillColor: color,
         fillOpacity: 1,
         stroke: true,
         color: COLOR_MARKER_STROKE,
@@ -131,7 +160,7 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
       polyline.on('click', handleClick);
       marker.on('click', handleClick);
 
-      layersRef.current[id] = { polyline, marker };
+      layersRef.current[id] = { polyline, marker, color, explored };
     }
 
     // Remove segments that no longer exist (e.g. after clearAll)
@@ -145,8 +174,9 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
 
     // Frame the athlete's segments once, when the first batch arrives. Only
     // once: a long sync keeps adding segments, and refitting mid-pan would
-    // yank the map out from under the user.
-    const drawn = Object.values(layersRef.current);
+    // yank the map out from under the user. Explored segments never frame the
+    // map — they are only ever added to a view the user chose.
+    const drawn = Object.values(layersRef.current).filter((l) => !l.explored);
     if (!hasFramedRef.current && drawn.length > 0) {
       hasFramedRef.current = true;
       const group = L.featureGroup(drawn.map((l) => l.polyline));
@@ -179,11 +209,11 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
       if (!map?.hasLayer(layers.polyline)) continue; // skip hidden layers
       const isActive = Number(id) === activeId;
       layers.polyline.setStyle({
-        color: isActive ? COLOR_ACTIVE : COLOR_DEFAULT,
+        color: isActive ? COLOR_ACTIVE : layers.color,
         weight: isActive ? SEGMENT_WEIGHT + 2 : SEGMENT_WEIGHT,
         opacity: isActive ? 1 : SEGMENT_OPACITY,
       });
-      layers.marker.setStyle({ fillColor: isActive ? COLOR_ACTIVE : COLOR_DEFAULT });
+      layers.marker.setStyle({ fillColor: isActive ? COLOR_ACTIVE : layers.color });
       layers.marker.setRadius(isActive ? 7 : 5);
 
       if (isActive) {
@@ -191,7 +221,7 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
         layers.marker.bringToFront();
       }
     }
-  }, [activeId]);
+  }, [activeId, segments]);
 
   // ── Expose invalidateSize for parent (panel toggle) ─────────────
   // The parent can call this via a ref if needed; for now we also
@@ -202,9 +232,44 @@ export default function MapView({ segments, activeId, onBoundsChange, onSegmentC
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  // ── "Search this area" ──────────────────────────────────────────
+  const searchable = isSearchable(viewBounds);
+  const isSearching = exploreState?.status === 'loading';
+  const sameView = searchedBounds && viewBounds
+    && searchedBounds.every((v, i) => Math.abs(v - viewBounds[i]) < 1e-6);
+
+  function handleExplore() {
+    if (!searchable || isSearching) return;
+    setSearchedBounds(viewBounds);
+    onExplore?.(viewBounds);
+  }
+
   return (
     <div style={{ position: 'absolute', inset: 0 }}>
       <div ref={containerRef} id="map" style={{ width: '100%', height: '100%' }} />
+
+      {onExplore && viewBounds && (
+        <div className="map-explore">
+          <button
+            className="map-explore-btn"
+            onClick={handleExplore}
+            disabled={!searchable || isSearching || sameView}
+            title="Segmente suchen, die du hier noch nicht gefahren bist"
+          >
+            {isSearching
+              ? <><span className="loading-spinner" /> Suche…</>
+              : searchable
+                ? 'In diesem Bereich suchen'
+                : 'Zum Suchen näher heranzoomen'}
+          </button>
+
+          {sameView && !isSearching && exploreState?.message && (
+            <div className={`map-explore-msg ${exploreState.status === 'error' ? 'map-explore-msg-error' : ''}`}>
+              {exploreState.message}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

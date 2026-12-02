@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   komProximity, timeGapPercent, formatSeconds, getSegmentMetrics,
-  metricValue, compareByMode,
+  metricValue, compareByMode, holdsKom, SORT_MODES,
 } from './segmentMetrics.js';
 import { clearPowerCache } from './segmentDifficulty.js';
 import { encodeProfile } from './segmentProfile.js';
@@ -140,5 +140,31 @@ describe('ranking', () => {
   it('still ranks a segment without a PB by beatability', () => {
     expect(metricValue(noPb, 'beatability')).not.toBe(null);
     expect(metricValue(noPb, 'proximity')).toBe(null);
+  });
+});
+
+describe('Meine KOMs', () => {
+  const held = getSegmentMetrics(segment(1, { pb_elapsed_time: 300 }), OPTIONS);        // equals the KOM
+  const faster = getSegmentMetrics(segment(2, { pb_elapsed_time: 290 }), OPTIONS);      // stale KOM time
+  const close = getSegmentMetrics(segment(3, { pb_elapsed_time: 301 }), OPTIONS);       // one second off
+  const unridden = getSegmentMetrics(segment(4), OPTIONS);
+  const easy = getSegmentMetrics(segment(5, { kom_time: '8:00', pb_elapsed_time: 480 }), OPTIONS);
+
+  it('counts a best time that equals or beats the KOM', () => {
+    expect(holdsKom(held)).toBe(true);
+    expect(holdsKom(faster)).toBe(true);
+  });
+
+  it('does not count a near miss or an unridden segment', () => {
+    expect(holdsKom(close)).toBe(false);
+    expect(holdsKom(unridden)).toBe(false);
+  });
+
+  it('filters to held segments and puts the hardest crown first', () => {
+    const { filter } = SORT_MODES.koms;
+    const shelf = [easy, close, held, unridden].filter(filter)
+      .sort((a, b) => compareByMode(a, b, 'koms'));
+
+    expect(shelf).toEqual([held, easy]);
   });
 });

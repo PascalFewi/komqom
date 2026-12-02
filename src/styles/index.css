@@ -1059,6 +1059,15 @@ body {
   font-weight: 700;
 }
 
+/* The reason for the fallback, spelled out under the power bar. */
+.seg-method-note {
+  text-align: center;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
 .seg-difficulty-implausible {
   background-color: rgba(107, 114, 128, 0.3) !important;
   color: var(--text-muted);
@@ -1273,4 +1282,77 @@ body {
   background: var(--text-primary);
   border: 2px solid var(--accent);
   cursor: pointer;
+}
+
+/* ── Area search ──────────────────────────────── */
+
+.map-explore {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 500;               /* above Leaflet panes, below modals */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;       /* only the button itself takes clicks */
+  max-width: calc(100% - 120px);
+}
+
+.map-explore-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+  white-space: nowrap;
+}
+
+.map-explore-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.map-explore-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.map-explore-msg {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+
+.map-explore-msg-error {
+  color: #f87171;
+}
+
+/* "Neu" = found by the area search, not ridden yet. */
+.seg-new-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: middle;
 }

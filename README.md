@@ -11,7 +11,7 @@ Inspired by [stravanity](https://github.com/emilebres/stravanity) for understand
 
 ## How segments get here
 
-There is no map-area search any more. The data flow is one direction, from your activity history into a cache:
+Strava's map-area search is gone, so the data flow is one direction, from your activity history into a cache:
 
 ```
 GET /athlete/activities          →  activities        (which rides exist)
@@ -21,6 +21,27 @@ GET /segments/{id}               →  segments          (geometry, KOM/QOM, your
 ```
 
 Everything lands in D1 and is served back to the browser as one list. The map then filters client-side — a few hundred rows is nothing to filter locally, and it costs no API requests.
+
+The sync runs every time the app is opened. It is incremental, so with nothing new it costs one activity-list request.
+
+### Searching an area — our own "explore"
+
+The `segments` table is shared: one row per segment, whoever rode it. Every user's sync therefore fills in the map for everyone else, and **In diesem Bereich suchen** on the map queries that table for segments in the current view that *you* have not ridden. They are drawn dashed and grey, tagged **Neu**, and get a difficulty score like any other segment; KOM-Nähe and the watt gap need a time of your own and stay empty.
+
+Each segment stores its bounding box (`min_lat`, `max_lat`, `min_lng`, `max_lng`) and centre, computed from the polyline. A search is a box-overlap test on those four numbers, so a long segment is found even when both its ends lie outside the view.
+
+The search never touches Strava, only D1. Four limits keep it cheap:
+
+| Limit | Value |
+|---|---|
+| Trigger | a button press, never map movement |
+| Area | at most 1.5° latitude × 3° longitude — otherwise "näher heranzoomen" |
+| Results | 100 per search (200 max), most-starred first, flagged when cut off |
+| Rate | 30 searches per athlete per 5 minutes, then `429` with `retryAfter` |
+
+**Other athletes' efforts are never returned.** The search selects from `segments` only — segment facts, the same for everyone. Your own segments are excluded from it (the browser already has them, with your times), so the query has no reason to read anyone's efforts or PRs at all; its one use of `segment_efforts` is a `NOT EXISTS` pinned to the caller's id. [`explore.test.js`](worker/lib/explore.test.js) runs the real SQL with two athletes and asserts that every returned key is a column of `segments`.
+
+What is shared is what Strava shows publicly anyway: that a segment exists, and its KOM/QOM time.
 
 ### The sync is stepped, on purpose
 
@@ -52,7 +73,7 @@ The goal is to answer: *how hard is it to match the current KOM/QOM on this segm
 
 ### Step 1 — Required power
 
-Given the segment and a target time, how many watts does that time cost? Two models, and each card says which one it used.
+Given the segment and a target time, how many watts does that time cost? Two models, and each card says which one it used — and, for the fallback, why (profile not loaded yet, not served by Strava, or rejected with the numbers that failed the check).
 
 **Simulated (preferred).** With an elevation profile, the app assumes constant power `P` and integrates the equation of motion along the road, stepping by distance:
 
@@ -140,12 +161,15 @@ Each region is judged by refitting on the *other* regions and asking whether you
 
 ## Ranking
 
-Two modes, in the toolbar above the cards. Both numbers appear on every card regardless of which one is sorting.
+Three modes, in the toolbar above the cards. Both numbers appear on every card regardless of which one is sorting.
 
-| Mode | Metric | Order |
-|---|---|---|
-| **Machbarkeit** | difficulty score | ascending — most beatable first |
-| **KOM-Nähe** | `t_KOM / t_PB × 100` (100 = you hold it) | descending — closest first |
+| Mode | Shows | Metric | Order |
+|---|---|---|---|
+| **Machbarkeit** | segments in the map view | difficulty score | ascending — most beatable first |
+| **KOM-Nähe** | segments in the map view | `t_KOM / t_PB × 100` (100 = you hold it) | descending — closest first |
+| **Meine KOMs** | every segment you hold, anywhere | difficulty score | descending — hardest crown first |
+
+"Hold" means your best time equals or beats the stored KOM/QOM time. That time is as old as the segment's last refresh (shown on the card), so a crown may have been taken since.
 
 A range slider filters on the active metric, and the map draws exactly what the list shows. Segments you have never timed can't be placed on the proximity scale, so they sort last and are greyed out rather than pretending to be comparable.
 
@@ -190,6 +214,7 @@ npx wrangler d1 execute segments --remote --file=schema.sql
 npx wrangler d1 execute segments --remote --file=migrations/001_activity_sync.sql
 npx wrangler d1 execute segments --remote --file=migrations/002_segment_profiles.sql
 npx wrangler d1 execute segments --remote --file=migrations/003_power_model.sql
+npx wrangler d1 execute segments --remote --file=migrations/004_explore.sql
 
 # Set secrets
 npx wrangler secret put STRAVA_CLIENT_ID
@@ -230,6 +255,7 @@ npm test        # unit tests (Vitest)
 | `PUT /api/model` | store a model fitted in the browser |
 | `GET /api/efforts` | efforts usable as power estimates |
 | `GET /api/segments` | every segment you have ridden, with KOM/QOM and your PB |
+| `GET /api/explore?bounds=s,w,n,e` | segments in a map area you have *not* ridden — segment facts only |
 | `GET /api/segments/:id` | cache-first detail lookup |
 | `POST /api/segments/:id/refresh` | force re-fetch (KOMs change; geometry doesn't) |
 
@@ -249,6 +275,7 @@ Your access token is forwarded to Strava and never stored. Only a SHA-256 hash o
 │                         #   segmentProfile.js  streams -> { ds, grade }
 │                         #   segmentDifficulty  required power -> score
 │                         #   segmentMetrics.js  ranking + watt gap
+│                         #   geoBounds.js       bounding boxes + search limits
 │                         #   mmp.js, cpFit.js   the personal power curve
 │                         #   estimatedPower.js  power without a power meter
 │
@@ -267,7 +294,7 @@ Your access token is forwarded to Strava and never stored. Only a SHA-256 hash o
 
 | Table | Holds |
 |---|---|
-| `segments` | shared: geometry, KOM/QOM, surface. One row per segment, whoever rode it |
+| `segments` | shared: geometry, bounding box, KOM/QOM, surface. One row per segment, whoever rode it |
 | `athletes` | profile, sync cursor, and (later) the fitted power model |
 | `activities` | ride summaries + the `efforts_fetched` / `streams_fetched` work queues |
 | `segment_efforts` | your times on each segment |

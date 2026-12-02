@@ -81,6 +81,19 @@ export function getSegments(token) {
   return workerRequest('/api/segments', token);
 }
 
+/**
+ * Area search over the shared segment table: segments inside the map view that
+ * this athlete has NOT ridden. Segment facts only — never anyone's efforts.
+ *
+ * @param {number[]} bounds  [south, west, north, east]
+ * @returns {Promise<{segments: object[], truncated: boolean, limit: number}>}
+ */
+export function exploreArea(token, bounds, { limit } = {}) {
+  const query = new URLSearchParams({ bounds: bounds.map((v) => v.toFixed(5)).join(',') });
+  if (limit) query.set('limit', String(limit));
+  return workerRequest(`/api/explore?${query}`, token);
+}
+
 export function getSegmentDetail(token, id) {
   return workerRequest(`/api/segments/${id}`, token);
 }

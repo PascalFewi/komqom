@@ -39,6 +39,33 @@ function sleep(ms, signal) {
   });
 }
 
+/**
+ * A failure the user can report: what failed and what the server said.
+ *
+ * "Sync fehlgeschlagen" on its own is undiagnosable — the same words covered a
+ * Strava refusal, a Worker crash and a stalled queue. The detail is short, but
+ * it is the difference between a bug report and a shrug.
+ */
+export function describeSyncError(err) {
+  if (!err) return '';
+  if (err.status) {
+    const origin = err.code === 'strava_error' ? 'Strava' : 'Server';
+    const text = err.message && !/^Worker error/.test(err.message) ? `: ${err.message}` : '';
+    return `${origin} ${err.status}${text}`;
+  }
+  return err.message || String(err);
+}
+
+/** Worth retrying with less work per call: the Worker itself fell over. */
+function isServerFailure(err) {
+  return !err.status || err.status >= 500;
+}
+
+// Activities per step. A full ride with every effort is a large document, and
+// a Worker has a hard CPU budget per call — so when a step dies on the server
+// side, the same step is retried with a quarter of the work before giving up.
+const STEP_LIMITS = [20, 5, 1];
+
 function resumeTimeString(seconds) {
   return new Date(Date.now() + seconds * 1000)
     .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -155,11 +182,24 @@ export function useSync(getValidToken, { onSegmentsChanged } = {}) {
       // ── Phases 2 and 3: efforts, then segment details ───────────────
       let sawSegments = false;
       let lastRemaining = Infinity;
+      let limitIndex = 0;
 
       for (;;) {
         if (controller.signal.aborted) return;
 
-        const result = await attempt(() => syncStep(token, {}));
+        let result;
+        try {
+          result = await attempt(() => syncStep(token, { limit: STEP_LIMITS[limitIndex] }));
+        } catch (err) {
+          if (isServerFailure(err) && limitIndex < STEP_LIMITS.length - 1) {
+            limitIndex++;
+            console.warn(`Sync step failed (${describeSyncError(err)}) — retrying with ` +
+              `${STEP_LIMITS[limitIndex]} per step`);
+            continue;
+          }
+          throw err;
+        }
+
         if (result.counts) setCounts(result.counts);
         if (result.phase) setPhase(result.phase);
 
@@ -200,7 +240,7 @@ export function useSync(getValidToken, { onSegmentsChanged } = {}) {
       } else if (err.status === 401) {
         setMessage('Sitzung abgelaufen. Bitte neu verbinden.');
       } else {
-        setMessage('Sync fehlgeschlagen. Später erneut versuchen.');
+        setMessage(`Sync fehlgeschlagen (${describeSyncError(err)}). Später erneut versuchen.`);
       }
     } finally {
       runningRef.current = false;

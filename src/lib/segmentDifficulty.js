@@ -187,6 +187,41 @@ function getDifficultyClass(score) {
 
 const DEFAULT_PROFILE_PHYSICS = { CdA: 0.32, bikeMass: 8, Crr: 0.004 };
 
+/**
+ * Why a segment has no usable elevation profile and therefore fell back to the
+ * average-grade formula. The Worker records the outcome of the profile fetch in
+ * `profile_status` ('ok' | 'unavailable' | the rejection reason from
+ * buildProfile); this turns it into a code the UI can explain.
+ *
+ * @param {string|null} status      segments.profile_status
+ * @param {boolean} hasProfileJson  whether a profile_json was stored at all
+ * @returns {{ code: 'pending'|'unavailable'|'gain-mismatch'|'bad-streams'|'unreadable',
+ *             deviation?: number, profileGain?: number, segmentGain?: number }}
+ */
+export function fallbackReason(status, hasProfileJson = false) {
+  // A profile was stored but could not be decoded.
+  if (hasProfileJson || status === 'ok') return { code: 'unreadable' };
+
+  // Not fetched yet — the sync's profile phase has not reached this segment.
+  if (!status) return { code: 'pending' };
+
+  if (status === 'unavailable') return { code: 'unavailable' };
+
+  // "elevation gain off by 23% (profile 80 m vs segment 104 m)"
+  const m = /off by (\d+)% \(profile (\d+) m vs segment (\d+) m\)/.exec(status);
+  if (m) {
+    return {
+      code: 'gain-mismatch',
+      deviation: Number(m[1]),
+      profileGain: Number(m[2]),
+      segmentGain: Number(m[3]),
+    };
+  }
+
+  // missing streams, length mismatch, too few samples, zero length, …
+  return { code: 'bad-streams' };
+}
+
 const UNKNOWN_CLASS = { class: 'unknown', label: '—', color: '#9ca3af' };
 const IMPLAUSIBLE_CLASS = { class: 'suspicious', label: 'hmmmm', color: '#6b7280' };
 
@@ -195,11 +230,14 @@ const IMPLAUSIBLE_CLASS = { class: 'suspicious', label: 'hmmmm', color: '#6b7280
  * @param {string} [args.profileJson]  resampled elevation profile, if we have one.
  *   When present the required power is simulated along the profile instead of
  *   derived from the average grade — see powerModel.js for why that matters.
+ * @param {string} [args.profileStatus] the Worker's verdict on the profile fetch;
+ *   only used to explain a fallback
  * @param {string} [args.cacheKey]     identity of the segment + bike setup, for memoisation
  * @param {object} [args.model]        athlete's own CP model (W/kg, J/kg);
  *   omitted means compare against the fixed "Good" reference athlete
  * @returns {{ komPower, komPowerWKg, difficultyScore, difficultyClass, isValid,
- *             method: 'profile'|'average-grade', note: string|null }}
+ *             method: 'profile'|'average-grade', note: string|null,
+ *             fallback: object|null }}  fallback = why 'average-grade' was used
  */
 export function calculateSegmentDifficulty({
   distance,
@@ -208,6 +246,7 @@ export function calculateSegmentDifficulty({
   riderMass,
   profilePhysics = DEFAULT_PROFILE_PHYSICS,
   profileJson = null,
+  profileStatus = null,
   cacheKey = null,
   model = null,
 }) {
@@ -219,6 +258,7 @@ export function calculateSegmentDifficulty({
     isValid: false,
     method: 'average-grade',
     note: null,
+    fallback: null,
   };
 
   if (!distance || distance <= 0 || elevation == null || !riderMass || riderMass <= 0 || !komTime) {
@@ -266,13 +306,18 @@ export function calculateSegmentDifficulty({
       };
     }
 
-    return { ...score(watts / riderMass), method: 'profile', note: null };
+    return { ...score(watts / riderMass), method: 'profile', note: null, fallback: null };
   }
 
   // ── Fallback: the closed form at average grade ─────────────────────
   const { P_totalWkg } = calculateRequiredW(distance, elevation, komSeconds, riderMass, profilePhysics);
 
-  return { ...score(P_totalWkg), method: 'average-grade', note: null };
+  return {
+    ...score(P_totalWkg),
+    method: 'average-grade',
+    note: null,
+    fallback: fallbackReason(profileStatus, Boolean(profileJson)),
+  };
 }
 
 export function getSegmentDifficulty(segment, riderMass, genderType = 'king', bikeProfile = 'road', model = null) {
@@ -291,6 +336,7 @@ export function getSegmentDifficulty(segment, riderMass, genderType = 'king', bi
     riderMass,
     profilePhysics,
     profileJson: details?.profile_json,
+    profileStatus: details?.profile_status,
     cacheKey: `${details?.id ?? data?.id}|${bikeProfile}|${surface}`,
     model,
   });

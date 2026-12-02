@@ -18,7 +18,9 @@ const DEFAULT_MASS = 75;
 
 export default function App() {
   const { getValidToken, loading: authLoading, error: authError, login, logout, isAuthenticated } = useAuth();
-  const { segments, activeId, setActiveId, loading, error, load, refreshDetail } = useSegments(getValidToken);
+  const {
+    segments, activeId, setActiveId, loading, error, load, refreshDetail, explore, exploreState,
+  } = useSegments(getValidToken);
 
   // Reload the segment list whenever the sync has fetched new segment details,
   // so the map fills in during a long first sync instead of only at the end.
@@ -133,7 +135,7 @@ export default function App() {
       const profile = await refreshStatus();
       if (!profile) return;
 
-      const { athlete, counts, neverSynced } = profile;
+      const { athlete } = profile;
 
       if (athlete?.weight) {
         setStravaWeight(athlete.weight);
@@ -151,15 +153,11 @@ export default function App() {
         setGenderType(athlete.sex === 'F' ? 'queen' : 'king');
       }
 
-      // Any queue with work in it is a reason to resume — a sync interrupted
-      // during the profile or stream phase is just as unfinished as one that
-      // stopped while reading activities.
-      const pending = (counts?.efforts_pending ?? 0)
-        + (counts?.segments_pending ?? 0)
-        + (counts?.profiles_pending ?? 0)
-        + (counts?.streams_pending ?? 0);
-
-      if (neverSynced || pending > 0) startSync();
+      // Sync on every open, so a ride from this morning is there without
+      // anyone pressing a button. It is incremental: with nothing new it costs
+      // one activity-list request to Strava and one empty queue check, and it
+      // also resumes whatever an interrupted sync left in the queues.
+      startSync();
     })();
   }, [isAuthenticated]);
 
@@ -183,7 +181,8 @@ export default function App() {
     return <AuthScreen onLogin={login} loading={authLoading} error={authError} />;
   }
 
-  const segmentCount = Object.keys(segments).length;
+  // "Your" segments are the ridden ones; what a search added is not counted.
+  const segmentCount = Object.values(segments).filter((s) => !s.explored).length;
   segmentCountRef.current = segmentCount;
 
   return (
@@ -207,6 +206,8 @@ export default function App() {
           onSegmentClick={setActiveId}
           visibleIds={visibleIds}
           panelOffset={panelOffset}
+          onExplore={explore}
+          exploreState={exploreState}
         />
 
         <SegmentPanel

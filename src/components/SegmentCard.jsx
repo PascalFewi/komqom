@@ -10,8 +10,31 @@ const REFRESH_MIN_AGE_DAYS = 7;
  */
 const POWER_METHOD_HINT = {
   profile: 'Simuliert entlang des Höhenprofils',
-  'average-grade': 'Kein Höhenprofil vorhanden — geschätzt aus der Durchschnittssteigung',
+  'average-grade':
+    'Geschätzt aus der Durchschnittssteigung — auf welligem Gelände eher zu niedrig ' +
+    'und nicht direkt mit simulierten Segmenten vergleichbar',
 };
+
+/** Why there was no usable elevation profile — shown on the card, not hidden. */
+function fallbackText(fallback) {
+  switch (fallback?.code) {
+    case 'pending':
+      return 'Höhenprofil noch nicht geladen';
+    case 'unavailable':
+      return 'Strava liefert kein Höhenprofil';
+    case 'gain-mismatch':
+      return (
+        `Höhenprofil verworfen: ${fallback.profileGain} m statt ` +
+        `${fallback.segmentGain} m Anstieg (${fallback.deviation} % Abweichung)`
+      );
+    case 'bad-streams':
+      return 'Höhenprofil verworfen: Daten lückenhaft';
+    case 'unreadable':
+      return 'Höhenprofil nicht lesbar';
+    default:
+      return 'Kein Höhenprofil';
+  }
+}
 
 const IMPLAUSIBLE_HINT =
   'Keine realistische Leistung erklärt diese Zeit — vermutlich ein GPS-Fehler ' +
@@ -19,9 +42,9 @@ const IMPLAUSIBLE_HINT =
 
 export default function SegmentCard({ segment, metrics, isActive, onClick, genderType, sortMode, onRefresh }) {
   const [refreshing, setRefreshing] = useState(false);
-  const { data, details } = segment;
+  const { data, details, explored } = segment;
   const { difficulty, komSeconds, pbSeconds, hasPb, proximity, timeGap, wattGap } = metrics;
-  const { komPower, difficultyClass, isValid, method, note } = difficulty;
+  const { komPower, difficultyClass, isValid, method, note, fallback } = difficulty;
 
   const dist = details?.distance || data.distance;
   const distStr = formatDistance(dist);
@@ -63,6 +86,11 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
     >
       <div className="seg-card-header">
         <div className="seg-name" title={data.name}>
+          {explored && (
+            <span className="seg-new-tag" title="Aus der Bereichssuche — von dir noch nicht gefahren">
+              Neu
+            </span>
+          )}
           {data.name}
         </div>
         <div className="seg-star" onClick={(e) => e.stopPropagation()}>
@@ -88,7 +116,7 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
           value={isValid ? `${Math.round(difficulty.difficultyScore)}` : '—'}
           sub={isValid ? difficultyClass.label : null}
           color={isValid ? difficultyClass.color : null}
-          active={sortMode === 'beatability'}
+          active={sortMode !== 'proximity'}
         />
         <Metric
           label="KOM-Nähe"
@@ -96,7 +124,7 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
           sub={
             hasPb
               ? `PB ${formatSeconds(pbSeconds)}${timeGap != null ? ` · +${timeGap.toFixed(0)}%` : ''}`
-              : 'keine Zeit'
+              : explored ? 'noch nicht gefahren' : 'keine Zeit'
           }
           active={sortMode === 'proximity'}
         />
@@ -110,6 +138,12 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
         >
           ~ {komPower.toFixed(0)} W  für {komQomTime}
           {method === 'average-grade' && <span className="seg-method-mark">Ø</span>}
+        </div>
+      )}
+
+      {isValid && method === 'average-grade' && (
+        <div className="seg-method-note" title={POWER_METHOD_HINT[method]}>
+          Ø Durchschnittssteigung · {fallbackText(fallback)}
         </div>
       )}
 

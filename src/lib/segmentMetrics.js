@@ -1,10 +1,12 @@
 /**
- * The two ways to rank a segment, and the numbers behind them.
+ * The ways to rank a segment, and the numbers behind them.
  *
  *   Beatability     how hard the KOM is in absolute terms — the difficulty
  *                   score. Ascending: easiest first.
  *   KOM proximity   how close *you* already are — your PB against the KOM.
  *                   Descending: closest first.
+ *   My KOMs         only the segments you hold, hardest first — the trophy
+ *                   shelf, ordered by how much each one is worth.
  *
  * They answer different questions. A flat sprint segment can be trivially
  * beatable and still be one you are nowhere near, if you have only ever ridden
@@ -29,7 +31,26 @@ export const SORT_MODES = {
     /** Higher proximity first. */
     direction: 'desc',
   },
+  koms: {
+    key: 'koms',
+    label: 'Meine KOMs',
+    unit: '',
+    /** Hardest crown first. */
+    direction: 'desc',
+    /** This mode is a filter as well as an order. */
+    filter: (metrics) => holdsKom(metrics),
+  },
 };
+
+/**
+ * Whether the athlete's best time equals or beats the stored KOM/QOM time.
+ *
+ * KOM times are stored to the second and refreshed only occasionally, so this
+ * is "held as of the last refresh" — the card shows that date.
+ */
+export function holdsKom(metrics) {
+  return metrics.komSeconds > 0 && metrics.pbSeconds > 0 && metrics.pbSeconds <= metrics.komSeconds;
+}
 
 /**
  * How close a personal best is to the KOM, as a percentage.

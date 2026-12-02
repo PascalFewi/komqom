@@ -108,7 +108,9 @@ export default function SegmentPanel({
             </div>
           ) : ranked.length === 0 ? (
             <div className="status-msg">
-              Keine Segmente im Sichtbereich. Karte bewegen oder Filter zurücksetzen.
+              {sortMode === 'koms'
+                ? 'Noch kein KOM/QOM unter deinen gefahrenen Segmenten.'
+                : 'Keine Segmente im Sichtbereich. Karte bewegen oder Filter zurücksetzen.'}
             </div>
           ) : (
             ranked.map(({ id, seg, metrics }) => (

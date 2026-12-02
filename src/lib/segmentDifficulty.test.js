@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   calculateSegmentDifficulty, getSegmentDifficulty, clearPowerCache, parseKomTime,
 } from './segmentDifficulty.js';
-import { encodeProfile } from './segmentProfile.js';
+import { encodeProfile, buildProfile } from './segmentProfile.js';
 
 const uniform = (length, grade, ds = 10) =>
   Array.from({ length: Math.round(length / ds) }, () => ({ ds, grade }));
@@ -100,6 +100,51 @@ describe('choice of power model', () => {
 
     expect(result.isValid).toBe(true);
     expect(result.method).toBe('average-grade');
+    expect(result.fallback).toEqual({ code: 'unreadable' });
+  });
+});
+
+describe('why the fallback was used', () => {
+  const base = {
+    distance: 2000,
+    elevation: 100,
+    komTime: '5:00',
+    riderMass: 75,
+  };
+  const reason = (profileStatus) =>
+    calculateSegmentDifficulty({ ...base, profileStatus }).fallback;
+
+  it('is null when the profile was simulated', () => {
+    const result = calculateSegmentDifficulty({
+      ...base,
+      profileJson: encodeProfile(uniform(2000, 0.05)),
+      profileStatus: 'ok',
+    });
+
+    expect(result.fallback).toBe(null);
+  });
+
+  it('says the profile has not been fetched yet', () => {
+    expect(reason(null)).toEqual({ code: 'pending' });
+  });
+
+  it('says Strava does not serve the profile', () => {
+    expect(reason('unavailable')).toEqual({ code: 'unavailable' });
+  });
+
+  it('carries the numbers of a rejected profile', () => {
+    // The exact string buildProfile produces.
+    const { reason: status } = buildProfile(
+      [0, 500, 1000, 1500, 2000], [0, 20, 40, 60, 80], { totalElevationGain: 104 },
+    );
+
+    expect(reason(status)).toEqual({
+      code: 'gain-mismatch', deviation: 23, profileGain: 80, segmentGain: 104,
+    });
+  });
+
+  it('groups every other stream problem', () => {
+    expect(reason('too few samples')).toEqual({ code: 'bad-streams' });
   });
 });
 

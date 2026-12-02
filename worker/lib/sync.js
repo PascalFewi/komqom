@@ -30,6 +30,7 @@ import {
 // Shared with the frontend — profile and MMP formats have one definition each.
 import { buildProfile, encodeProfile } from '../../src/lib/segmentProfile.js';
 import { mmpFromStreams } from '../../src/lib/mmp.js';
+import { segmentBounds } from '../../src/lib/geoBounds.js';
 
 /**
  * Sport types that count as cycling for our purposes.
@@ -420,7 +421,15 @@ export function summaryFromEffortSegment(s) {
 
 /** The DetailedSegment from GET /segments/{id} → our `segments` row shape. */
 export function normalizeSegmentDetail(s) {
+  const points = s.map?.polyline ?? null;
+  const start = s.start_latlng ?? [];
+  const end = s.end_latlng ?? [];
+
   return {
+    // Bounding box for the area search; absent if there is no geometry at all.
+    ...(segmentBounds({
+      points, start_lat: start[0], start_lng: start[1], end_lat: end[0], end_lng: end[1],
+    }) ?? {}),
     id: s.id,
     name: s.name,
     distance: s.distance,
@@ -430,7 +439,7 @@ export function normalizeSegmentDetail(s) {
     start_lng: s.start_latlng?.[1] ?? null,
     end_lat: s.end_latlng?.[0] ?? null,
     end_lng: s.end_latlng?.[1] ?? null,
-    points: s.map?.polyline ?? null,
+    points,
     surface: normalizeSurface(s),
     total_elevation_gain: s.total_elevation_gain,
     kom_time: s.xoms?.kom ?? null,

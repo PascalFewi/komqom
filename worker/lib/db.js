@@ -8,6 +8,8 @@
  *     stepped sync is just "drain the queue, N rows per call".
  */
 
+import { segmentBounds } from '../../src/lib/geoBounds.js';
+
 const now = () => Math.floor(Date.now() / 1000);
 
 /**
@@ -235,8 +237,10 @@ export async function upsertSegmentDetail(db, segment) {
         start_lat, start_lng, end_lat, end_lng,
         points, surface, total_elevation_gain,
         kom_time, qom_time, star_count, strava_href, extracted_at,
-        activity_type, detail_fetched
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        activity_type,
+        min_lat, max_lat, min_lng, max_lng, center_lat, center_lng,
+        detail_fetched
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
       ON CONFLICT(id) DO UPDATE SET
         name                 = excluded.name,
         distance             = excluded.distance,
@@ -255,6 +259,12 @@ export async function upsertSegmentDetail(db, segment) {
         strava_href          = excluded.strava_href,
         extracted_at         = excluded.extracted_at,
         activity_type        = COALESCE(excluded.activity_type, segments.activity_type),
+        min_lat              = COALESCE(excluded.min_lat, segments.min_lat),
+        max_lat              = COALESCE(excluded.max_lat, segments.max_lat),
+        min_lng              = COALESCE(excluded.min_lng, segments.min_lng),
+        max_lng              = COALESCE(excluded.max_lng, segments.max_lng),
+        center_lat           = COALESCE(excluded.center_lat, segments.center_lat),
+        center_lng           = COALESCE(excluded.center_lng, segments.center_lng),
         detail_fetched       = 1`)
     .bind(
       segment.id, segment.name, segment.distance, segment.avg_grade, segment.elev_difference,
@@ -262,6 +272,9 @@ export async function upsertSegmentDetail(db, segment) {
       segment.points, segment.surface, segment.total_elevation_gain,
       segment.kom_time, segment.qom_time, segment.star_count, segment.strava_href,
       segment.extracted_at, segment.activity_type ?? null,
+      segment.min_lat ?? null, segment.max_lat ?? null,
+      segment.min_lng ?? null, segment.max_lng ?? null,
+      segment.center_lat ?? null, segment.center_lng ?? null,
     )
     .run();
 }
@@ -484,6 +497,112 @@ export async function listAthleteSegments(db, athleteId) {
     ...r,
     pb_elapsed_time: r.pb_elapsed_time === NO_TIME ? null : r.pb_elapsed_time,
   }));
+}
+
+// ─── explore: search the shared table by area ───────────────────────────────
+
+/**
+ * Give bounding boxes to detailed segments that predate migration 004.
+ *
+ * SQL cannot decode a polyline, so the backfill happens here, a bounded batch
+ * at a time, before a search runs. Once every row has a box the SELECT finds
+ * nothing and this costs one indexed lookup.
+ *
+ * @returns {number} rows updated
+ */
+export async function backfillSegmentBounds(db, limit = 500) {
+  const { results } = await db
+    .prepare(`SELECT id, points, start_lat, start_lng, end_lat, end_lng
+              FROM segments
+              WHERE min_lat IS NULL AND detail_fetched = 1
+                AND (points IS NOT NULL OR start_lat IS NOT NULL)
+              LIMIT ?`)
+    .bind(limit)
+    .all();
+
+  if (!results.length) return 0;
+
+  const stmt = db.prepare(`UPDATE segments
+                           SET min_lat = ?, max_lat = ?, min_lng = ?, max_lng = ?,
+                               center_lat = ?, center_lng = ?
+                           WHERE id = ?`);
+
+  const updates = [];
+  for (const row of results) {
+    const box = segmentBounds(row);
+    if (!box) continue;
+    updates.push(stmt.bind(
+      box.min_lat, box.max_lat, box.min_lng, box.max_lng, box.center_lat, box.center_lng, row.id,
+    ));
+  }
+
+  await runBatched(db, updates);
+  return updates.length;
+}
+
+/**
+ * Segments inside a map area that the caller has NOT ridden.
+ *
+ * The caller's own segments are deliberately left out: the client already holds
+ * all of them (GET /api/segments), with their times. That keeps this query to
+ * the shared `segments` table alone — it selects no row from segment_efforts or
+ * athlete_segments, so there is no path by which one athlete's times could end
+ * up in another athlete's response. The only use of segment_efforts is the
+ * NOT EXISTS, and it is pinned to the caller's own id.
+ *
+ * Most-starred first, so a truncated result is the well-known climbs rather
+ * than an arbitrary slice.
+ *
+ * @param {{south:number, west:number, north:number, east:number}} bounds
+ * @returns {{segments: object[], truncated: boolean}}
+ */
+export async function exploreSegments(db, athleteId, bounds, limit) {
+  const { results } = await db
+    .prepare(`
+      SELECT s.*
+      FROM segments s
+      WHERE s.detail_fetched = 1
+        AND s.min_lat <= ?1 AND s.max_lat >= ?2
+        AND s.min_lng <= ?3 AND s.max_lng >= ?4
+        AND NOT EXISTS (SELECT 1 FROM segment_efforts e
+                        WHERE e.segment_id = s.id AND e.athlete_id = ?5)
+      ORDER BY s.star_count DESC, s.id
+      LIMIT ?6`)
+    .bind(bounds.north, bounds.south, bounds.east, bounds.west, athleteId, limit + 1)
+    .all();
+
+  return { segments: results.slice(0, limit), truncated: results.length > limit };
+}
+
+/**
+ * Count one area search against the athlete's allowance.
+ *
+ * A fixed window per athlete, stored on their own row: one UPDATE both counts
+ * the search and reports the total, so there is no read-then-write race and no
+ * extra table. An athlete without a row yet is let through.
+ *
+ * @returns {{allowed: boolean, retryAfter: number|null}}
+ */
+export async function takeExploreSlot(db, athleteId, { max, windowSeconds }) {
+  const ts = now();
+  const row = await db
+    .prepare(`
+      UPDATE athletes SET
+        explore_count = CASE WHEN COALESCE(explore_window_start, 0) <= ?1 - ?2
+                             THEN 1 ELSE COALESCE(explore_count, 0) + 1 END,
+        explore_window_start = CASE WHEN COALESCE(explore_window_start, 0) <= ?1 - ?2
+                                    THEN ?1 ELSE explore_window_start END
+      WHERE id = ?3
+      RETURNING explore_count, explore_window_start`)
+    .bind(ts, windowSeconds, athleteId)
+    .first();
+
+  if (!row || row.explore_count <= max) return { allowed: true, retryAfter: null };
+
+  return {
+    allowed: false,
+    retryAfter: Math.max(1, row.explore_window_start + windowSeconds - ts),
+  };
 }
 
 /**

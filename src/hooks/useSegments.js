@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import { getSegments, refreshSegment } from '../lib/api.js';
+import { getSegments, refreshSegment, exploreArea } from '../lib/api.js';
 
 /**
  * Manages segment state: loading from the Worker, storing, selecting.
@@ -33,8 +33,11 @@ function rateLimitMessage(retryAfter) {
  * `details` is the row itself: it carries kom_time, qom_time, star_count and
  * the athlete's pb_elapsed_time.
  */
-function toSegmentEntry(row) {
+function toSegmentEntry(row, { explored = false } = {}) {
   return {
+    // true = found by an area search, not ridden by this athlete. Such a
+    // segment has a difficulty score but no time of the athlete's own.
+    explored,
     data: {
       id: row.id,
       name: row.name,
@@ -60,6 +63,7 @@ export function useSegments(getValidToken) {
   const [activeId, setActiveId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [exploreState, setExploreState] = useState({ status: 'idle', message: null });
 
   /** Load every segment the athlete has ridden. */
   const load = useCallback(async () => {
@@ -76,7 +80,14 @@ export function useSegments(getValidToken) {
       for (const row of rows) {
         if (isDrawable(row)) next[row.id] = toSegmentEntry(row);
       }
-      setSegments(next);
+      // Keep what an area search found — a reload during a sync must not wipe
+      // it. A ridden segment always wins over its explored twin.
+      setSegments((prev) => {
+        for (const [id, entry] of Object.entries(prev)) {
+          if (entry.explored && !next[id]) next[id] = entry;
+        }
+        return next;
+      });
     } catch (err) {
       if (err.status === 401) {
         setError('Token abgelaufen. Bitte neu verbinden.');
@@ -116,6 +127,53 @@ export function useSegments(getValidToken) {
     }
   }, [getValidToken]);
 
+  /**
+   * Search the shared segment table inside the given map view and add what it
+   * finds. Only runs when asked (a button), never on map movement — that is one
+   * of the limits that keep the database from being hammered.
+   *
+   * @param {number[]} bounds  [south, west, north, east]
+   */
+  const explore = useCallback(async (bounds) => {
+    const token = await getValidToken();
+    if (!token || !bounds) return;
+
+    setExploreState({ status: 'loading', message: null });
+
+    try {
+      const { segments: rows, truncated, limit } = await exploreArea(token, bounds);
+      const found = rows.filter(isDrawable);
+
+      setSegments((prev) => {
+        const next = { ...prev };
+        for (const row of found) {
+          if (!next[row.id] || next[row.id].explored) {
+            next[row.id] = toSegmentEntry(row, { explored: true });
+          }
+        }
+        return next;
+      });
+
+      setExploreState({
+        status: 'done',
+        message: found.length === 0
+          ? 'Keine weiteren Segmente in diesem Bereich'
+          : truncated
+            ? `Die ${limit} beliebtesten neuen Segmente — für mehr näher heranzoomen`
+            : `${found.length} neue${found.length === 1 ? 's' : ''} Segment${found.length === 1 ? '' : 'e'} gefunden`,
+      });
+    } catch (err) {
+      let message = 'Suche fehlgeschlagen.';
+      if (err.code === 'area_too_large') message = 'Bereich zu groß — bitte näher heranzoomen.';
+      else if (err.status === 429) {
+        message = `Zu viele Suchen — in ${Math.ceil((err.retryAfter || 60) / 60)} min wieder möglich.`;
+      } else if (err.status === 401) message = 'Token abgelaufen. Bitte neu verbinden.';
+
+      setExploreState({ status: 'error', message });
+      console.error('Explore error:', err);
+    }
+  }, [getValidToken]);
+
   const clearAll = useCallback(() => {
     setSegments({});
     setActiveId(null);
@@ -128,6 +186,8 @@ export function useSegments(getValidToken) {
     loading,
     error,
     load,
+    explore,
+    exploreState,
     refreshDetail,
     clearAll,
   };

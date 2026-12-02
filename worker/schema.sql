@@ -35,8 +35,19 @@ CREATE TABLE IF NOT EXISTS segments (
   -- itself depends on the rider and is computed client-side.
   profile_json         TEXT,           -- {v, ds, lastDs, grades[]}
   profile_fetched_at   INTEGER,
-  profile_status       TEXT            -- 'ok' | 'unavailable' | why it was rejected
+  profile_status       TEXT,           -- 'ok' | 'unavailable' | why it was rejected
+
+  -- Bounding box + centre, from the polyline. This is what the area search
+  -- (GET /api/explore) filters on.
+  min_lat              REAL,
+  max_lat              REAL,
+  min_lng              REAL,
+  max_lng              REAL,
+  center_lat           REAL,
+  center_lng           REAL
 );
+
+CREATE INDEX IF NOT EXISTS idx_segments_bbox ON segments(min_lat, max_lat, min_lng, max_lng);
 
 -- ─── athletes ───────────────────────────────────────────────────────────────
 
@@ -51,7 +62,9 @@ CREATE TABLE IF NOT EXISTS athletes (
   p_max              REAL,             -- Workstream C, W/kg
   model_source       TEXT,             -- 'measured' | 'estimated' | 'ftp' | 'reference'
   model_fitted_at    INTEGER,
-  model_confidence   TEXT              -- JSON: { cp, wprime, pmax }
+  model_confidence   TEXT,             -- JSON: { cp, wprime, pmax }
+  explore_window_start INTEGER,        -- area-search throttle: window start, epoch s
+  explore_count        INTEGER         --   and searches made inside that window
 );
 
 -- ─── activities ─────────────────────────────────────────────────────────────

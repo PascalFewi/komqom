@@ -17,6 +17,7 @@
  *   PUT  /api/model                  store a model fitted on the client
  *   GET  /api/efforts                efforts usable as power estimates
  *   GET  /api/segments               every segment this athlete has ridden
+ *   GET  /api/explore?bounds=s,w,n,e segments in a map area the athlete has not ridden
  *   GET  /api/segments/:id           cache-first detail lookup
  *   POST /api/segments/:id/refresh   force re-fetch (KOMs change; geometry doesn't)
  *
@@ -34,6 +35,7 @@ import {
   getCachedAthleteId, cacheAthleteId, pruneTokenCache,
   getAthlete, upsertAthlete, getSegment, upsertSegmentDetail, upsertAthleteSegment,
   listAthleteSegments, syncCounts,
+  backfillSegmentBounds, exploreSegments, takeExploreSlot,
   listActivityMmp, listEstimationEfforts, saveAthleteModel,
 } from './lib/db.js';
 import {
@@ -41,6 +43,7 @@ import {
   fetchSegmentProfilesBatch, fetchActivityStreamsBatch, normalizeSegmentDetail,
 } from './lib/sync.js';
 import { mergeMmpCurves } from '../src/lib/mmp.js';
+import { parseBounds, EXPLORE_DEFAULT_LIMIT, EXPLORE_MAX_LIMIT } from '../src/lib/geoBounds.js';
 
 // ─── Config ────────────────────────────────────────────────────────────────
 
@@ -59,6 +62,13 @@ const STREAMS_PER_STEP      = 12;  // 1 Strava request each; responses are large
 // personal best from three years ago says nothing about today's form.
 const MODEL_WINDOW_DAYS     = 90;
 const RATE_LIMIT_RESERVE    = 10;  // requests left untouched for interactive use
+
+// Area search. It costs no Strava requests, only database reads, so the limits
+// exist to keep one client from scanning the table in a loop: the search runs
+// on a button press, covers a bounded area, returns a bounded number of rows,
+// and each athlete gets a fixed number of searches per window.
+const EXPLORE_MAX_PER_WINDOW = 30;
+const EXPLORE_WINDOW_SECONDS = 300;
 
 // ─── Router ────────────────────────────────────────────────────────────────
 
@@ -97,6 +107,11 @@ export default {
 
       if (parts[1] === 'efforts' && !parts[2] && request.method === 'GET') {
         return await handleEfforts(request, env, url);
+      }
+
+      // ── Explore ────────────────────────────────────────────────────────
+      if (parts[1] === 'explore' && !parts[2] && request.method === 'GET') {
+        return await handleExplore(request, env, url);
       }
 
       // ── Segments ───────────────────────────────────────────────────────
@@ -364,6 +379,46 @@ async function handleSegmentList(request, env) {
   return json({ segments, counts });
 }
 
+// ─── GET /api/explore ──────────────────────────────────────────────────────
+
+/**
+ * Our own replacement for Strava's /segments/explore: segments inside a map
+ * area, served from the shared D1 table instead of from Strava.
+ *
+ * Returns only segments the caller has not ridden, and only segment-level
+ * columns — see exploreSegments for why that makes leaking another athlete's
+ * efforts structurally impossible rather than merely avoided.
+ *
+ * Checks are ordered cheapest first: a malformed or oversized area is rejected
+ * before the caller is identified, and the throttle before the search itself.
+ */
+async function handleExplore(request, env, url) {
+  const parsed = parseBounds(url.searchParams.get('bounds') || '');
+  if (!parsed.ok) throw new ApiError(400, parsed.message, parsed.code);
+
+  const limit = clamp(
+    parseInt(url.searchParams.get('limit'), 10) || EXPLORE_DEFAULT_LIMIT, 1, EXPLORE_MAX_LIMIT,
+  );
+
+  const { athleteId } = await requireAthlete(request, env);
+
+  const slot = await takeExploreSlot(env.DB, athleteId, {
+    max: EXPLORE_MAX_PER_WINDOW, windowSeconds: EXPLORE_WINDOW_SECONDS,
+  });
+  if (!slot.allowed) {
+    return json({
+      error: 'Too many searches — try again shortly',
+      code: 'explore_throttled',
+      retryAfter: slot.retryAfter,
+    }, 429);
+  }
+
+  await backfillSegmentBounds(env.DB);
+  const { segments, truncated } = await exploreSegments(env.DB, athleteId, parsed.bounds, limit);
+
+  return json({ segments, truncated, limit });
+}
+
 // ─── GET /api/segments/:id ─────────────────────────────────────────────────
 
 /**
@@ -561,8 +616,14 @@ function errorResponse(err) {
     return json({ error: err.message, code: 'strava_error' }, err.status);
   }
 
+  // The message goes back to the client: it is what turns "sync failed" into
+  // something that can be fixed. It is the error's own text (a D1 or runtime
+  // message), never a token or row data.
   console.error('Worker error:', err?.stack || err);
-  return json({ error: 'Internal server error' }, 500);
+  return json({
+    error: `Internal error: ${String(err?.message || err).slice(0, 300)}`,
+    code: 'internal_error',
+  }, 500);
 }
 
 function json(data, status = 200) {
