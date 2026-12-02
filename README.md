@@ -1,309 +1,146 @@
 # KOM QOM
 
-Your ridden Strava segments on an interactive map, sorted by a physics-based difficulty score so you can find the ones worth chasing.
-
-Inspired by [stravanity](https://github.com/emilebres/stravanity) for understanding the Strava API request structure.
+Which Strava KOMs/QOMs could you actually take? KOM QOM collects every segment you have ridden, works out how much power each KOM/QOM time really took, and ranks the segments by how beatable they are. It shows them on a map, in a sortable table, and next to your own best times.
 
 > [!NOTE]
-> KOM QOM used to discover segments with Strava's `/segments/explore` endpoint. As of **2026-09-01** that endpoint requires the Extended Access Tier ([developer program update](https://communityhub.strava.com/insider-journal-9/an-update-to-our-developer-program-13428)), which this app does not have. Segment discovery now works the other way round: the app walks **your own activities** and collects the segments you have actually ridden.
+> KOM QOM started as a map search over Strava's `/segments/explore`. Since 2026-09-01 that endpoint is limited to Strava's Extended Access tier, so the app now builds its segment list from your own rides instead.
 
 ---
 
-## How segments get here
+## What you get
 
-Strava's map-area search is gone, so the data flow is one direction, from your activity history into a cache:
+- **Karte**: your ridden segments on a map, with a ranked list underneath. **In diesem Bereich suchen** adds segments in the current view that other users of the same installation have ridden and you have not.
+- **Segmente**: every segment you have ever ridden as a table: how often, your best time, the KOM/QOM time, and how far behind it you are.
+- **Sync**: which rides have been processed and which segment efforts came out of each one.
 
-```
-GET /athlete/activities          →  activities        (which rides exist)
-GET /activities/{id}             →  segment_efforts   (which segments you rode, and how fast)
-    ?include_all_efforts=true
-GET /segments/{id}               →  segments          (geometry, KOM/QOM, your PR)
-```
+Three rankings:
 
-Everything lands in D1 and is served back to the browser as one list. The map then filters client-side — a few hundred rows is nothing to filter locally, and it costs no API requests.
-
-The sync runs every time the app is opened. It is incremental, so with nothing new it costs one activity-list request.
-
-### Searching an area — our own "explore"
-
-The `segments` table is shared: one row per segment, whoever rode it. Every user's sync therefore fills in the map for everyone else, and **In diesem Bereich suchen** on the map queries that table for segments in the current view that *you* have not ridden. They are drawn dashed and grey, tagged **Neu**, and get a difficulty score like any other segment; KOM-Nähe and the watt gap need a time of your own and stay empty.
-
-Each segment stores its bounding box (`min_lat`, `max_lat`, `min_lng`, `max_lng`) and centre, computed from the polyline. A search is a box-overlap test on those four numbers, so a long segment is found even when both its ends lie outside the view.
-
-The search never touches Strava, only D1. Four limits keep it cheap:
-
-| Limit | Value |
+| Mode | Order |
 |---|---|
-| Trigger | a button press, never map movement |
-| Area | at most 1.5° latitude × 3° longitude — otherwise "näher heranzoomen" |
-| Results | 100 per search (200 max), most-starred first, flagged when cut off |
-| Rate | 30 searches per athlete per 5 minutes, then `429` with `retryAfter` |
-
-**Other athletes' efforts are never returned.** The search selects from `segments` only — segment facts, the same for everyone. Your own segments are excluded from it (the browser already has them, with your times), so the query has no reason to read anyone's efforts or PRs at all; its one use of `segment_efforts` is a `NOT EXISTS` pinned to the caller's id. [`explore.test.js`](worker/lib/explore.test.js) runs the real SQL with two athletes and asserts that every returned key is a column of `segments`.
-
-What is shared is what Strava shows publicly anyway: that a segment exists, and its KOM/QOM time.
-
-### The sync is stepped, on purpose
-
-Strava's rate limits are per app, not per user, and a long ride history is thousands of requests. So the Worker does a **bounded batch per call** and reports what is left; the browser keeps calling until it is done.
-
-| Phase | Endpoint | Work per call |
-|---|---|---|
-| `list` | `POST /api/sync/start` | up to 5 × 200 activities |
-| `efforts` | `POST /api/sync/step` | 20 activities |
-| `segments` | `POST /api/sync/step` | 20 segment details |
-| `profiles` | `POST /api/sync/step` | 20 elevation streams |
-| `streams` | `POST /api/sync/step` | 12 power streams (power-meter rides only) |
-
-Phases run strictly in order — a segment has no detail until an effort reveals it, and no profile until it has detail. The later phases are optional: if Strava does not serve streams to this app's tier, those segments simply keep the average-grade formula and say so on the card.
-
-Three properties make this safe to interrupt:
-
-- **Queues, not cursors.** `activities.efforts_fetched` marks work as done only after it is written. Kill the tab mid-sync and the next one resumes at exactly the right row.
-- **A reserve.** The Worker reads `X-RateLimit-Usage` from every Strava response and stops while ~10 requests are still left in the window, so opening a segment still works while a sync runs.
-- **A 429 is not an error.** Whatever was already fetched is committed, and the response carries `retryAfter`. The UI waits and continues; only the daily limit pauses until you come back.
-
-The incremental cursor is `athletes.last_activity_sync`, advanced only when a full listing pass completes — an interrupted pass repeats rather than leaving a hole.
+| **Machbarkeit** | easiest KOM/QOM first, by the difficulty score below |
+| **KOM-Nähe** | where your best time is closest to the KOM/QOM: `t_KOM / t_PB × 100`, 100 = you hold it |
+| **Meine KOMs** | the segments where your best time beats the stored KOM/QOM, hardest first |
 
 ---
 
-## How difficulty is calculated
+## How "easy to beat" is calculated
 
-The goal is to answer: *how hard is it to match the current KOM/QOM on this segment?*
+The question: *how much power does it take to ride this segment in the KOM/QOM time, and how does that compare to what a rider can sustain for that long?*
 
-### Step 1 — Required power
+### 1. The power the KOM/QOM time required
 
-Given the segment and a target time, how many watts does that time cost? Two models, and each card says which one it used — and, for the fallback, why (profile not loaded yet, not served by Strava, or rejected with the numbers that failed the check).
-
-**Simulated (preferred).** With an elevation profile, the app assumes constant power `P` and integrates the equation of motion along the road, stepping by distance:
+With an elevation profile, the app replays the segment. It assumes constant power `P`, integrates the equation of motion along the road in 10 m steps, and searches for the `P` that reproduces the KOM/QOM time:
 
 ```
 m · v · dv/ds = P·η/v − m·g·sin θ − m·g·Crr·cos θ − ½·ρ·CdA·v²
 ```
 
-then solves for the `P` that reproduces the target time. That `P` *is* the required average power, by construction.
+This replaces an earlier shortcut, which plugged the *average* grade and *average* speed into the same forces. That shortcut is systematically wrong on anything but a steady climb:
 
-**Average grade (fallback, marked Ø).** The closed form at average speed and average grade:
+- **Descents don't pay you back.** On average grade, a −5 % kilometre cancels a +5 % one. A rider can't store that energy; they coast.
+- **Air drag grows with the cube of speed.** Averaging speed first always underestimates it.
 
-```
-P = (P_gravity + P_rolling + P_aero) / η
-```
+On rolling terrain the two disagree by 20 % or more. On a constant climb they agree within 2 %, which [`powerModel.test.js`](src/lib/powerModel.test.js) checks.
 
-The fallback has two systematic errors, both pointing the same way:
+The elevation profile comes from Strava's altitude stream for the segment. It is smoothed over about 40 m, because raw barometric altitude is too jittery for point-to-point grade. It is then checked against the segment's own elevation gain and rejected if the two differ by more than 15 %. Without a usable profile the app falls back to the average-grade formula, marks the card with **Ø**, and says why.
 
-- **Descents give energy back.** A −5 % kilometre cancels a +5 % kilometre in the formula. A rider cannot recover that energy — they coast, and real power is clipped at zero.
-- **Drag is cubic in speed**, and `mean(v³) > mean(v)³` whenever speed varies, so averaging first always understates it.
+Physics constants:
 
-On rolling terrain the two disagree by 20 % or more; on a constant-grade climb they agree to within 2 %, which is what [`powerModel.test.js`](src/lib/powerModel.test.js) asserts.
-
-Constants vary by bike profile:
-
-| Profile | CdA | Bike mass | Crr (paved / unpaved) |
+| | CdA | Bike | Crr paved / unpaved |
 |---|---|---|---|
 | Road | 0.32 | 8 kg | 0.004 / 0.004 |
 | MTB | 0.40 | 12 kg | 0.008 / 0.012 |
 
-The elevation profile comes from the segment's `distance` and `altitude` streams: smoothed with a local linear fit over ~40 m (raw barometric altitude is jittery enough that point-to-point grade is mostly noise), resampled to 10 m steps, then checked against the segment's own `total_elevation_gain`. If they disagree by more than 15 %, the profile is rejected and that segment falls back to the formula — bad data is worse than none when the whole point is to be more accurate.
+Air density is 1.2 kg/m³, drivetrain efficiency 98 %, and rider mass is the weight set in the app.
 
-### Step 2 — Normalise against a power curve
+### 2. Compared against a power curve
 
-Raw watts aren't comparable across durations. A 10-second sprint and a 60-minute climb can't be ranked on watts alone. Both are normalised with **Coggan's 3-parameter critical-power model**:
-
-```
-P(t) = CP + (W' · (Pmax − CP)) / (W' + (Pmax − CP) · t)
-```
-
-| Mode | Curve | A score of 100 means |
-|---|---|---|
-| **Referenz** | fixed "Good" athlete: `Pmax 21.8`, `CP 4.77 W/kg`, `W' 280 J/kg` | as hard as a good rider's limit |
-| **Ich** | your own curve, fitted to your data | exactly at *your* limit |
-
-### Step 3 — Difficulty score
+400 W for 20 seconds is easy and 400 W for 20 minutes is not, so the required power is divided by what a rider can hold *for that duration*. That curve is the 3-parameter critical-power model:
 
 ```
-score = (required W/kg / curve(t)) × 100
+P(t) = CP + W'·(Pmax − CP) / (W' + (Pmax − CP)·t)
 ```
+
+Two curves are available:
+
+- **Referenz**: a fixed good amateur with `CP 4.77 W/kg`, `W' 280 J/kg` and `Pmax 21.8 W/kg`.
+- **Ich**: your own curve, fitted from your data. The best source is power-meter rides from the last 90 days. Without a power meter, the model is run backwards over your own hard, solo climbs to estimate the power. As a last resort it uses Strava's FTP field. Each parameter is marked low confidence when your data never tested that part of the curve, for example Pmax for someone who never sprints.
+
+### 3. The score
+
+```
+score = required W/kg ÷ curve(KOM time) × 100
+```
+
+100 means the KOM/QOM sits exactly at the chosen curve's limit.
 
 | Score | Label |
 |---|---|
-| > 130 | Extrem |
-| 110–130 | Sehr schwer |
-| 90–110 | Schwer |
-| 70–90 | Moderat |
-| 50–70 | Machbar |
 | < 50 | Einfach |
+| 50–70 | Machbar |
+| 70–90 | Moderat |
+| 90–110 | Schwer |
+| 110–130 | Sehr schwer |
+| 130–150 | Extrem |
+| ≥ 150 | flagged as suspicious: usually a tailwind, a group ride or a bad GPS track rather than a superhuman effort |
+
+Where both your best time and the KOM/QOM time can be simulated, the card also shows the gap in W/kg: "+0.4 W/kg for this KOM".
 
 ---
 
-## Your own power curve
+## Running it yourself
 
-"Ich" mode replaces the reference athlete with a curve fitted to your own mean-maximal power. Three sources, best first:
-
-1. **Measured** — the `watts` stream of every ride with `device_watts = true` in the last 90 days. The Worker reduces each ride to twelve numbers (best average over 5 s … 60 min), so the streams themselves never reach the browser.
-2. **Estimated** — the physics model run *backwards* over your own efforts. Only where gravity dominates and nothing else explains the time: solo rides, grade ≥ 3 %, no stops, and only on segments that have an elevation profile.
-3. **FTP** — Strava's FTP field as `CP ≈ 0.95 × FTP`, with the reference W' and Pmax scaled by your CP ratio. Marked low confidence.
-
-Fitting is Nelder–Mead over three parameters, minimising **relative** error so a 1200 W sprint point doesn't drown out a 250 W hour point.
-
-### Confidence
-
-A fit will always report a Pmax — even for someone who never sprints. So each parameter is checked against the region of the curve that actually determines it:
-
-| Parameter | Determined by |
-|---|---|
-| Pmax | 1–20 s |
-| W' | 45 s – 6 min |
-| CP | 10–90 min |
-
-Each region is judged by refitting on the *other* regions and asking whether your best effort in this one lives up to the result. More than 15 % below it means you never went all-out at that duration, so the parameter is marked low confidence and replaced by the reference value scaled to your CP. The settings panel shows all three, and which ride produced each point.
-
----
-
-## Ranking
-
-Three modes, in the toolbar above the cards. Both numbers appear on every card regardless of which one is sorting.
-
-| Mode | Shows | Metric | Order |
-|---|---|---|---|
-| **Machbarkeit** | segments in the map view | difficulty score | ascending — most beatable first |
-| **KOM-Nähe** | segments in the map view | `t_KOM / t_PB × 100` (100 = you hold it) | descending — closest first |
-| **Meine KOMs** | every segment you hold, anywhere | difficulty score | descending — hardest crown first |
-
-"Hold" means your best time equals or beats the stored KOM/QOM time. That time is as old as the segment's last refresh (shown on the card), so a crown may have been taken since.
-
-A range slider filters on the active metric, and the map draws exactly what the list shows. Segments you have never timed can't be placed on the proximity scale, so they sort last and are greyed out rather than pretending to be comparable.
-
-Where both times can be simulated, the card also shows the **watt gap** — `requiredPower(t_KOM) − requiredPower(t_PB)` in W/kg, i.e. "you need +0.4 W/kg for this KOM". It falls out for free, since both simulations already run.
-
----
-
-## Setup
+You need a Strava API app, a Cloudflare account, and a domain on Cloudflare. The frontend (Cloudflare Pages) and the Worker must share that domain, because the app calls `/api/...` on its own origin.
 
 ### 1. Strava API app
 
-Create an app at [strava.com/settings/api](https://www.strava.com/settings/api). Set the **Authorization Callback Domain** to your production domain (or `localhost` for local dev). Note your **Client ID** and **Client Secret**.
+Create an app at [strava.com/settings/api](https://www.strava.com/settings/api), set the **Authorization Callback Domain** to your domain (or `localhost` for local development), and note the Client ID and Client Secret.
 
-The app requests these scopes:
+The app asks for `read`, `profile:read_all` (weight, sex and FTP for the power model) and `activity:read_all` (your rides and their segment efforts, which is where the segments come from).
 
-| Scope | Needed for |
-|---|---|
-| `read` | basic profile |
-| `profile:read_all` | weight, sex, FTP — these feed the power model |
-| `activity:read_all` | your activities and their segment efforts — this *is* segment discovery |
+### 2. Worker and database
 
-> Anyone who authorised before the scopes changed only granted `read`. Their token cannot list activities, so they have to disconnect and reconnect once.
-
-### 2. Cloudflare Worker + D1
-
-The Worker handles OAuth token exchange, the activity sync, and the D1 cache.
+In [`worker/wrangler.toml`](worker/wrangler.toml), replace the three `komqom.app` routes with your domain. Keep `routes` above the `[[d1_databases]]` header, or TOML silently ignores it.
 
 ```bash
 cd worker
-
-npm install -g wrangler
 npx wrangler login
 
-# Create the D1 database
 npx wrangler d1 create segments
-# → copy the database_id into worker/wrangler.toml
+# copy the printed database_id into worker/wrangler.toml
 
-# Fresh database: create every table
 npx wrangler d1 execute segments --remote --file=schema.sql
 
-# Existing database: apply the additive migrations instead (keeps cached segments)
-npx wrangler d1 execute segments --remote --file=migrations/001_activity_sync.sql
-npx wrangler d1 execute segments --remote --file=migrations/002_segment_profiles.sql
-npx wrangler d1 execute segments --remote --file=migrations/003_power_model.sql
-npx wrangler d1 execute segments --remote --file=migrations/004_explore.sql
-npx wrangler d1 execute segments --remote --file=migrations/005_effort_key.sql   # drops stored efforts and re-queues every ride
-
-# Set secrets
 npx wrangler secret put STRAVA_CLIENT_ID
 npx wrangler secret put STRAVA_CLIENT_SECRET
 
-# Deploy
 npx wrangler deploy
 ```
 
-The migrations add columns with `ALTER TABLE`, which SQLite cannot make idempotent — running one twice reports `duplicate column name`. That error is harmless and means the column is already there.
-
-Configure `worker/wrangler.toml` with your domain in the `routes` array. `routes` must appear **before** the first `[[table]]` header, or TOML reads it as a field of that table and the routes are silently ignored.
+`schema.sql` creates a fresh database. The files in `worker/migrations/` only upgrade an existing one.
 
 ### 3. Frontend
 
 ```bash
 cp .env.example .env
-# Set VITE_STRAVA_CLIENT_ID, and VITE_AUTH_WORKER_URL if you want `npm run dev`
-# to reach the deployed Worker (it proxies /api, /exchange and /refresh-token
-# so the browser stays same-origin and the Worker needs no CORS headers).
+# VITE_STRAVA_CLIENT_ID   your Strava Client ID
+# VITE_AUTH_WORKER_URL    your domain; `npm run dev` proxies /api to it
+# VITE_CARTO_KEY          optional, see below
 
 npm install
-npm run dev
-npm test        # unit tests (Vitest)
+npm test
+npm run build
+npx wrangler pages deploy dist
 ```
 
----
+For local development, `npm run dev` serves on port 3000 and talks to the deployed Worker.
 
-## API surface
+**Map tiles:** without `VITE_CARTO_KEY` the map uses OpenStreetMap's standard tiles. CARTO's lighter basemap has required a key since 2026-12-01; it is free for small sites at [carto.com/basemaps/apikey](https://carto.com/basemaps/apikey).
 
-| Endpoint | Purpose |
-|---|---|
-| `POST /exchange`, `POST /refresh-token` | OAuth |
-| `GET /api/athlete` | stored profile + sync progress |
-| `POST /api/sync/start` | list activities (one page batch per call) |
-| `POST /api/sync/step` | drain the efforts, detail, profile and stream queues |
-| `GET /api/model` | your MMP curve and the stored fit |
-| `PUT /api/model` | store a model fitted in the browser |
-| `GET /api/efforts` | efforts usable as power estimates |
-| `GET /api/segments` | every segment you have ridden, with KOM/QOM and your PB |
-| `GET /api/explore?bounds=s,w,n,e` | segments in a map area you have *not* ridden — segment facts only |
-| `GET /api/ridden-segments` | lean table of every segment you have ridden, including those still waiting for details — the **Segmente** page |
-| `GET /api/activities` | your rides with effort and segment counts, plus the queue sizes — the **Sync** page |
-| `GET /api/activities/:id/efforts` | your own efforts on one ride; empty for a ride that is not yours |
-| `GET /api/segments/:id` | cache-first detail lookup |
-| `POST /api/segments/:id/refresh` | force re-fetch (KOMs change; geometry doesn't) |
+### What to expect from Strava's rate limits
 
-Your access token is forwarded to Strava and never stored. Only a SHA-256 hash of it is kept, as the key of a token → athlete lookup that saves one `/athlete` request per sync step.
+Strava's limits apply to your whole API app, not to each user: by default 100 requests per 15 minutes and 1,000 per day. A first sync costs one request per ride, one per segment found and one per elevation profile, so a year of riding easily takes a few thousand requests. That first sync therefore runs over several 15-minute windows and, for a long history, several days. It stops when the limit is reached and resumes where it stopped the next time the app is opened. After that, opening the app costs about one request unless there are new rides.
 
----
+### Privacy
 
-## Project structure
-
-```
-├── src/
-│   ├── components/       # MapView, SegmentPanel, SegmentCard, TopBar, …
-│   ├── hooks/            # useAuth, useSegments, useSync, useAthleteModel,
-│   │                     #   useRankedSegments
-│   └── lib/              # api.js (Worker client) + pure models:
-│                         #   powerModel.js      simulation + root finding
-│                         #   segmentProfile.js  streams -> { ds, grade }
-│                         #   segmentDifficulty  required power -> score
-│                         #   segmentMetrics.js  ranking + watt gap
-│                         #   geoBounds.js       bounding boxes + search limits
-│                         #   mmp.js, cpFit.js   the personal power curve
-│                         #   estimatedPower.js  power without a power meter
-│
-└── worker/
-    ├── worker.js         # Cloudflare Worker: router
-    ├── lib/
-    │   ├── strava.js     #   Strava client + rate-limit budget
-    │   ├── db.js         #   every SQL statement
-    │   └── sync.js       #   the three sync phases
-    ├── schema.sql        # full schema for a fresh D1 database
-    ├── migrations/       # additive migrations for an existing one
-    └── wrangler.toml     # deployment config (routes, D1 binding)
-```
-
-### D1 tables
-
-| Table | Holds |
-|---|---|
-| `segments` | shared: geometry, bounding box, KOM/QOM, surface. One row per segment, whoever rode it |
-| `athletes` | profile, sync cursor, and (later) the fitted power model |
-| `activities` | ride summaries + the `efforts_fetched` / `streams_fetched` work queues |
-| `segment_efforts` | your times on each segment |
-| `activity_mmp` | mean-maximal power per ride — twelve numbers, not the stream |
-| `athlete_segments` | per-athlete facts about a shared segment — chiefly `pr_elapsed_time` |
-| `token_athletes` | hashed access token → athlete id |
-
-Your best time on a segment is the better of two sources: the fastest synced effort, and `athlete_segment_stats.pr_elapsed_time` from the segment detail — the latter also covers efforts from before the synced window.
+Each user's rides and times are stored in D1 and only ever returned to that user. The `segments` table is shared between users of one installation, but it holds only what Strava shows publicly anyway: the route and the KOM/QOM time. The area search reads from that table alone. Access tokens are passed through to Strava and never stored, only a hash of them.

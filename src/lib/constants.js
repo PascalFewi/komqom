@@ -7,9 +7,9 @@
 // which keeps the browser same-origin and avoids needing CORS on the Worker.
 export const API_BASE = '';
 
-// OAuth config — client_id comes from env, secret stays on the worker
-//export const STRAVA_CLIENT_ID = import.meta.env.VITE_STRAVA_CLIENT_ID;
-export const STRAVA_CLIENT_ID = 202156;
+// OAuth config — client_id from env for self-hosted copies, falling back to
+// komqom.app's own app id; the secret stays on the worker.
+export const STRAVA_CLIENT_ID = import.meta.env?.VITE_STRAVA_CLIENT_ID?.trim() || 202156;
 
 // OAuth redirect: back to the app root
 export const REDIRECT_URI = `${window.location.origin}/`;

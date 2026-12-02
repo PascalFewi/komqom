@@ -276,6 +276,7 @@ export default function App() {
           modelMode={modelMode}
           onModelModeChange={handleModelModeChange}
           onRefitModel={() => loadModel({ refit: true })}
+          onOpenSync={() => { setShowSettings(false); setView('sync'); }}
         />
       )}
     </div>

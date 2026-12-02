@@ -1676,3 +1676,46 @@ td > .tag:first-child { margin-left: 0; }
   .page-inner { padding: 16px 12px 40px; }
   .page-search { width: 100%; }
 }
+
+/* ── Settings dialog: desktop layout ──────────────
+   340 px is right for a phone and cramped on a monitor. From 800 px up the
+   dialog widens and splits into two columns — settings left, explanation
+   right — so it needs little or no scrolling on a laptop screen. */
+
+.modal-cols,
+.modal-col {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.modal-col .topbar-type-toggle { align-self: flex-start; }
+
+@media (min-width: 800px) {
+  .modal-box-wide {
+    width: 820px;
+    max-height: 90vh;
+    max-height: 90dvh;
+    padding: 30px 36px;
+  }
+
+  .modal-box-wide .modal-title { font-size: 19px; }
+
+  .modal-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    gap: 32px;
+    align-items: start;
+  }
+
+  .modal-box-wide .modal-info-text,
+  .modal-box-wide .modal-hint { font-size: 13px; }
+
+  .modal-box-wide .modal-actions-save { justify-content: flex-end; }
+
+  .modal-box-wide .modal-actions-save .modal-btn {
+    flex: 0 0 auto;
+    min-width: 130px;
+  }
+}

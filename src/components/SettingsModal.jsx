@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 export default function SettingsModal({
   riderMass,
@@ -15,8 +15,16 @@ export default function SettingsModal({
   modelMode,
   onModelModeChange,
   onRefitModel,
+  onOpenSync,
 }) {
   const [input, setInput] = useState(String(riderMass ?? stravaWeight ?? 75));
+
+  // Escape closes the dialog wherever the focus is, not only in the input.
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   function handleSave() {
     const val = parseFloat(input);
@@ -25,15 +33,20 @@ export default function SettingsModal({
 
   function handleKey(e) {
     if (e.key === 'Enter') handleSave();
-    if (e.key === 'Escape') onClose();
   }
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-box modal-box-wide"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Einstellungen"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
           <div className="modal-title">Einstellungen</div>
-          <button className="modal-logout-btn" onClick={onLogout} title="Logout">
+          <button className="modal-logout-btn" onClick={onLogout} title="Abmelden" aria-label="Abmelden">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
               <polyline points="16 17 21 12 16 7" />
@@ -42,106 +55,140 @@ export default function SettingsModal({
           </button>
         </div>
 
-        <div className="modal-info modal-usage">
-          <p className="modal-usage-text">
-            Die Karte zeigt <strong>deine gefahrenen Segmente</strong> — aus deinen Strava-Aktivitäten.
-            Klicke auf ein Segment, um Details zu sehen. Sortiert wird nach Schwierigkeit: wie viel
-            Leistung nötig wäre, um den KOM/QOM zu fahren.
-          </p>
-          <p className="modal-usage-note">
-            Strava erlaubt nur begrenzte API-Aufrufe. Der erste Sync einer langen Historie kann
-            deshalb über mehrere 15-Minuten-Fenster laufen — er setzt automatisch dort fort, wo er
-            aufgehört hat.
-          </p>
-        </div>
+        {/* One column on a phone, two on a wide screen: what you set on the
+            left, what the app does with it on the right. */}
+        <div className="modal-cols">
+          <div className="modal-col">
+            <div className="modal-field">
+              <label className="modal-label" htmlFor="settings-weight">Körpergewicht (kg)</label>
+              <input
+                id="settings-weight"
+                className="modal-input"
+                type="number"
+                min="20"
+                max="300"
+                step="0.5"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKey}
+                autoFocus
+              />
+              {stravaWeight && stravaWeight !== riderMass && (
+                <span className="modal-hint">
+                  Strava: {stravaWeight} kg —{' '}
+                  <button className="modal-hint-btn" onClick={() => setInput(String(stravaWeight))}>
+                    übernehmen
+                  </button>
+                </span>
+              )}
+              <span className="modal-hint">
+                Bestimmt, wie viel Watt ein Segment von dir verlangt. Der hier eingegebene Wert
+                bleibt auf diesem Gerät.
+              </span>
+            </div>
 
-        <div className="modal-divider" />
+            <div className="modal-field">
+              <span className="modal-label">Rad</span>
+              <div className="topbar-type-toggle">
+                <button
+                  className={`topbar-type-btn ${bikeProfile === 'road' ? 'active' : ''}`}
+                  onClick={() => onBikeProfileChange('road')}
+                >
+                  Road
+                </button>
+                <button
+                  className={`topbar-type-btn ${bikeProfile === 'mtb' ? 'active' : ''}`}
+                  onClick={() => onBikeProfileChange('mtb')}
+                >
+                  MTB
+                </button>
+              </div>
+              <span className="modal-hint">Road blendet unbefestigte Segmente aus.</span>
+            </div>
 
-        {sync && <SyncSection sync={sync} />}
+            <div className="modal-field">
+              <span className="modal-label">Bestenliste</span>
+              <div className="topbar-type-toggle">
+                <button
+                  className={`topbar-type-btn ${genderType === 'king' ? 'active' : ''}`}
+                  onClick={() => onTypeChange('king')}
+                >
+                  KOM
+                </button>
+                <button
+                  className={`topbar-type-btn ${genderType === 'queen' ? 'active' : ''}`}
+                  onClick={() => onTypeChange('queen')}
+                >
+                  QOM
+                </button>
+              </div>
+              <span className="modal-hint">Mit welcher Bestzeit deine Zeiten verglichen werden.</span>
+            </div>
 
-        {athleteModel && (
-          <ModelSection
-            athleteModel={athleteModel}
-            mode={modelMode}
-            onModeChange={onModelModeChange}
-            onRefit={onRefitModel}
-          />
-        )}
-
-        <div className="modal-toggles">
-          <div className="topbar-type-toggle">
-            <button
-              className={`topbar-type-btn ${bikeProfile === 'road' ? 'active' : ''}`}
-              onClick={() => onBikeProfileChange('road')}
-            >
-              Road
-            </button>
-            <button
-              className={`topbar-type-btn ${bikeProfile === 'mtb' ? 'active' : ''}`}
-              onClick={() => onBikeProfileChange('mtb')}
-            >
-              MTB
-            </button>
+            {athleteModel && (
+              <ModelSection
+                athleteModel={athleteModel}
+                mode={modelMode}
+                onModeChange={onModelModeChange}
+                onRefit={onRefitModel}
+              />
+            )}
           </div>
-          <div className="topbar-type-toggle">
-            <button
-              className={`topbar-type-btn ${genderType === 'king' ? 'active' : ''}`}
-              onClick={() => onTypeChange('king')}
-            >
-              King
-            </button>
-            <button
-              className={`topbar-type-btn ${genderType === 'queen' ? 'active' : ''}`}
-              onClick={() => onTypeChange('queen')}
-            >
-              Queen
-            </button>
+
+          <div className="modal-col">
+            {sync && <SyncSection sync={sync} onOpenSync={onOpenSync} />}
+
+            <div className="modal-info">
+              <div className="modal-info-title">So ist die App aufgebaut</div>
+              <p className="modal-info-text">
+                <em>Karte</em> — deine gefahrenen Segmente. „In diesem Bereich suchen“ ergänzt
+                Segmente, die du noch nicht gefahren bist (gestrichelt, „Neu“).
+              </p>
+              <p className="modal-info-text">
+                <em>Segmente</em> — alle je gefahrenen Segmente als Tabelle: wie oft, deine Bestzeit,
+                Abstand zum KOM/QOM.
+              </p>
+              <p className="modal-info-text">
+                <em>Sync</em> — welche Fahrten verarbeitet sind und welche Efforts daraus stammen.
+              </p>
+              <p className="modal-info-text">
+                Sortierungen auf der Karte: <em>Machbarkeit</em> (leichtester KOM zuerst),{' '}
+                <em>KOM-Nähe</em> (wo du am nächsten dran bist), <em>Meine KOMs</em>.
+              </p>
+            </div>
+
+            <div className="modal-info">
+              <div className="modal-info-title">Wie wird die Leistung berechnet?</div>
+              <p className="modal-info-text">
+                Die KOM-Zeit wird entlang des <em>Höhenprofils</em> des Segments nachgefahren:
+                Schwerkraft, Roll- und Luftwiderstand ergeben die nötige Leistung. Fehlt das Profil,
+                rechnet die App mit der Durchschnittssteigung — die Karte sagt dann, warum.
+              </p>
+              <p className="modal-info-text">
+                Der Score setzt diese Leistung ins Verhältnis zu dem, was ein Athlet über diese Dauer
+                halten kann: der <em>Referenz-Athlet</em> (CP 4.77 W/kg) oder, mit „Ich“, deine
+                eigene Leistungskurve. 100 heißt: genau an der Grenze.
+              </p>
+              <p className="modal-info-text">
+                Road: CdA 0.32, Rad 8 kg. MTB: CdA 0.40, Rad 12 kg. Der Rollwiderstand hängt vom
+                Untergrund ab.
+              </p>
+            </div>
+
+            <div className="modal-info">
+              <div className="modal-info-title">Was wird gespeichert?</div>
+              <p className="modal-info-text">
+                Auf dem Server: deine Fahrten, deine Segment-Zeiten und dein Strava-Profil
+                (Gewicht, Geschlecht, FTP), soweit Strava sie liefert. <em>Deine Zeiten siehst nur
+                du.</em> Geteilt werden nur Segment-Daten, die bei Strava ohnehin öffentlich sind:
+                Route und KOM/QOM-Zeit.
+              </p>
+              <p className="modal-info-text">
+                Strava begrenzt die Abfragen. Der erste Sync einer langen Historie läuft deshalb
+                über mehrere 15-Minuten-Fenster und setzt dort fort, wo er aufgehört hat.
+              </p>
+            </div>
           </div>
-        </div>
-
-        <div className="modal-divider" />
-
-        <div className="modal-field">
-          <label className="modal-label">Körpergewicht (kg)</label>
-          <input
-            className="modal-input"
-            type="number"
-            min="20"
-            max="300"
-            step="0.5"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKey}
-            autoFocus
-          />
-          {stravaWeight && stravaWeight !== riderMass && (
-            <span className="modal-hint">
-              Strava: {stravaWeight} kg —{' '}
-              <button className="modal-hint-btn" onClick={() => setInput(String(stravaWeight))}>
-                übernehmen
-              </button>
-            </span>
-          )}
-          <p className="modal-privacy">
-            Dein Gewicht wird ausschließlich lokal auf diesem Gerät verwendet — es wird nie übertragen.
-            Es fließt in die Berechnung der benötigten Wattzahl pro Segment ein.
-          </p>
-        </div>
-
-        <div className="modal-divider" />
-
-        <div className="modal-info">
-          <div className="modal-info-title">Wie wird die Leistung berechnet?</div>
-          <p className="modal-info-text">
-            Das Modell summiert drei Kräfte: Schwerkraft (Steigung × Gesamtmasse), Rollwiderstand
-            und Luftwiderstand. Die resultierende Wattzahl wird mit dem{' '}
-            <em>Critical-Power-Modell</em> (nach Coggan, „Good"-Level) ins Verhältnis gesetzt —
-            so entsteht der Schwierigkeits-Score in %.
-          </p>
-          <p className="modal-info-text">
-            Road-Profil: CdA 0.32, Rad 8 kg. MTB-Profil: CdA 0.40, Rad 12 kg.
-            Rollwiderstand variiert je nach Untergrund.
-          </p>
         </div>
 
         <div className="modal-actions-save">
@@ -161,13 +208,13 @@ export default function SettingsModal({
  * Sync state and a manual trigger. The counts come straight from D1, so they
  * survive a reload — a sync interrupted by a closed tab resumes here.
  */
-function SyncSection({ sync }) {
+function SyncSection({ sync, onOpenSync }) {
   const { status, progress, message, start, cancel, isSyncing } = sync;
 
   return (
     <>
       <div className="modal-field">
-        <label className="modal-label">Aktivitäten-Sync</label>
+        <span className="modal-label">Aktivitäten-Sync</span>
 
         <div className="modal-sync-row">
           <span className="modal-sync-stat">
@@ -197,9 +244,15 @@ function SyncSection({ sync }) {
         {status === 'done' && !message && (
           <span className="modal-hint">Sync abgeschlossen.</span>
         )}
-      </div>
 
-      <div className="modal-divider" />
+        {onOpenSync && (
+          <span className="modal-hint">
+            <button className="modal-hint-btn" onClick={onOpenSync}>
+              Fahrt für Fahrt ansehen →
+            </button>
+          </span>
+        )}
+      </div>
     </>
   );
 }
@@ -225,7 +278,7 @@ function ModelSection({ athleteModel, mode, onModeChange, onRefit }) {
   return (
     <>
       <div className="modal-field">
-        <label className="modal-label">Vergleichsmaßstab</label>
+        <span className="modal-label">Vergleichsmaßstab</span>
 
         <div className="topbar-type-toggle">
           <button
@@ -286,8 +339,6 @@ function ModelSection({ athleteModel, mode, onModeChange, onRefit }) {
           </>
         )}
       </div>
-
-      <div className="modal-divider" />
     </>
   );
 }
