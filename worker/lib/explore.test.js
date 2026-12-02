@@ -87,6 +87,38 @@ describe('bounding box on stored segments', () => {
   });
 });
 
+describe('upsertSegmentEfforts', () => {
+  // Strava's effort ids exceed 2^53 and arrive rounded, so two efforts can
+  // carry the same id. They must still be stored as two efforts — one used to
+  // overwrite the other's time while keeping its own segment.
+  it('keeps efforts apart even when their Strava ids collide', async () => {
+    await addSegment(db, 10, [[47.20, 8.50], [47.30, 8.70]]);
+    await addSegment(db, 11, [[47.10, 8.20], [47.15, 8.25]]);
+
+    const sameId = 2699611607079453696;
+    await upsertSegmentEfforts(db, ALICE, [
+      { id: sameId, segment_id: 10, activity_id: 500, start_date: 1_750_000_000, elapsed_time: 190 },
+      { id: sameId, segment_id: 11, activity_id: 500, start_date: 1_750_000_400, elapsed_time: 45 },
+    ]);
+
+    const rows = db.sqlite
+      .prepare('SELECT segment_id, elapsed_time FROM segment_efforts ORDER BY segment_id').all();
+
+    expect(rows.map((r) => [r.segment_id, r.elapsed_time])).toEqual([[10, 190], [11, 45]]);
+  });
+
+  it('updates an effort that is synced a second time instead of duplicating it', async () => {
+    await addSegment(db, 10, [[47.20, 8.50], [47.30, 8.70]]);
+    const effort = { segment_id: 10, activity_id: 500, start_date: 1_750_000_000, elapsed_time: 190 };
+
+    await upsertSegmentEfforts(db, ALICE, [effort]);
+    await upsertSegmentEfforts(db, ALICE, [{ ...effort, kom_rank: 4 }]);
+
+    const rows = db.sqlite.prepare('SELECT kom_rank FROM segment_efforts').all();
+    expect(rows).toEqual([{ kom_rank: 4 }]);
+  });
+});
+
 describe('seedSegments', () => {
   // The production table has NOT NULL on name and extracted_at. A seed that
   // left them out failed every efforts batch, so no effort was ever stored.

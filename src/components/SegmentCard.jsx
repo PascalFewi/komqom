@@ -123,7 +123,7 @@ export default function SegmentCard({ segment, metrics, isActive, onClick, gende
           value={proximity != null ? `${proximity.toFixed(0)}%` : '—'}
           sub={
             hasPb
-              ? `PB ${formatSeconds(pbSeconds)}${timeGap != null ? ` · +${timeGap.toFixed(0)}%` : ''}`
+              ? `PB ${formatSeconds(pbSeconds)}${timeGap != null ? ` · ${timeGap >= 0 ? '+' : '−'}${Math.abs(timeGap).toFixed(0)}%` : ''}`
               : explored ? 'noch nicht gefahren' : 'keine Zeit'
           }
           active={sortMode === 'proximity'}

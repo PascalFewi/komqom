@@ -215,6 +215,7 @@ npx wrangler d1 execute segments --remote --file=migrations/001_activity_sync.sq
 npx wrangler d1 execute segments --remote --file=migrations/002_segment_profiles.sql
 npx wrangler d1 execute segments --remote --file=migrations/003_power_model.sql
 npx wrangler d1 execute segments --remote --file=migrations/004_explore.sql
+npx wrangler d1 execute segments --remote --file=migrations/005_effort_key.sql   # drops stored efforts and re-queues every ride
 
 # Set secrets
 npx wrangler secret put STRAVA_CLIENT_ID

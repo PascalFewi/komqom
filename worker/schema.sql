@@ -95,18 +95,21 @@ CREATE INDEX IF NOT EXISTS idx_activities_streams_queue ON activities(athlete_id
 
 -- ─── segment_efforts ────────────────────────────────────────────────────────
 
+-- Keyed by ride + segment + start time. Strava's own effort id is not stored:
+-- it exceeds 2^53 and JSON.parse rounds it, which made distinct efforts collide.
+
 CREATE TABLE IF NOT EXISTS segment_efforts (
-  id            INTEGER PRIMARY KEY,
   athlete_id    INTEGER NOT NULL,
-  segment_id    INTEGER NOT NULL,
   activity_id   INTEGER NOT NULL,
-  start_date    INTEGER,
+  segment_id    INTEGER NOT NULL,
+  start_date    INTEGER NOT NULL,
   elapsed_time  INTEGER,
   moving_time   INTEGER,
   average_watts REAL,
   device_watts  INTEGER,
   kom_rank      INTEGER,
-  pr_rank       INTEGER
+  pr_rank       INTEGER,
+  PRIMARY KEY (athlete_id, activity_id, segment_id, start_date)
 );
 
 CREATE INDEX IF NOT EXISTS idx_efforts_athlete_segment ON segment_efforts(athlete_id, segment_id);

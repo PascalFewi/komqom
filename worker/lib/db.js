@@ -165,10 +165,10 @@ export async function upsertSegmentEfforts(db, athleteId, efforts) {
 
   const stmt = db.prepare(`
     INSERT INTO segment_efforts (
-      id, athlete_id, segment_id, activity_id, start_date,
+      athlete_id, segment_id, activity_id, start_date,
       elapsed_time, moving_time, average_watts, device_watts, kom_rank, pr_rank
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(athlete_id, activity_id, segment_id, start_date) DO UPDATE SET
       elapsed_time  = excluded.elapsed_time,
       moving_time   = excluded.moving_time,
       average_watts = excluded.average_watts,
@@ -176,12 +176,13 @@ export async function upsertSegmentEfforts(db, athleteId, efforts) {
       kom_rank      = excluded.kom_rank,
       pr_rank       = excluded.pr_rank`);
 
+  // Keyed by ride + segment + start time, not by Strava's effort id: those
+  // ids exceed 2^53 and arrive rounded, so distinct efforts shared an id.
   await runBatched(db, efforts.map((e) => stmt.bind(
-    e.id,
     athleteId,
     e.segment_id,
     e.activity_id,
-    e.start_date ?? null,
+    e.start_date ?? 0,
     e.elapsed_time ?? null,
     e.moving_time ?? null,
     e.average_watts ?? null,

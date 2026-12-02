@@ -164,7 +164,6 @@ export async function fetchEffortsBatch({ db, token, athleteId, limit = 20, budg
       if (!effort.segment?.id) continue;
 
       efforts.push({
-        id: effort.id,
         segment_id: effort.segment.id,
         activity_id: activityId,
         start_date: toEpoch(effort.start_date),
