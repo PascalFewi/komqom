@@ -126,7 +126,7 @@ export default function TopBar({
         )}
 
         <span className="topbar-badge">
-          {segmentCount} segment{segmentCount !== 1 ? 's' : ''}
+          {segmentCount} Segment{segmentCount !== 1 ? 'e' : ''}
         </span>
 
         <img
