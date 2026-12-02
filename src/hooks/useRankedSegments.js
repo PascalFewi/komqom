@@ -50,8 +50,11 @@ export function useRankedSegments(segments, {
 
   const ranked = useMemo(() => {
     const modeFilter = SORT_MODES[sortMode]?.filter;
+    const modeRequires = SORT_MODES[sortMode]?.requires;
 
     const visible = measured.filter(({ seg, metrics }) => {
+      if (modeRequires && !modeRequires(metrics)) return false;
+
       // "Meine KOMs" is a ranking of everything held, wherever it is — the map
       // view must not hide a crown just because it is in another valley.
       if (modeFilter) {

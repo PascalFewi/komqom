@@ -30,6 +30,12 @@ export const SORT_MODES = {
     unit: '%',
     /** Higher proximity first. */
     direction: 'desc',
+    /**
+     * Only segments with a time of your own and a KOM to compare it to. A
+     * segment you have never ridden has no place on a "how close am I" list.
+     * Unlike `filter`, this narrows the map view rather than replacing it.
+     */
+    requires: (metrics) => metrics.proximity != null,
   },
   koms: {
     key: 'koms',

@@ -110,6 +110,8 @@ export default function SegmentPanel({
             <div className="status-msg">
               {sortMode === 'koms'
                 ? 'Noch kein KOM/QOM unter deinen gefahrenen Segmenten.'
+                : sortMode === 'proximity'
+                ? 'Keine gefahrenen Segmente mit eigener Zeit im Sichtbereich.'
                 : 'Keine Segmente im Sichtbereich. Karte bewegen oder Filter zurücksetzen.'}
             </div>
           ) : (

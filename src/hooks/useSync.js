@@ -56,6 +56,12 @@ export function describeSyncError(err) {
   return err.message || String(err);
 }
 
+/** Length of the queue the step just worked on (falls back to the total). */
+export function phaseQueue(result) {
+  const own = result.counts?.[`${result.phase}_pending`];
+  return typeof own === 'number' ? own : result.remaining;
+}
+
 /** Worth retrying with less work per call: the Worker itself fell over. */
 function isServerFailure(err) {
   return !err.status || err.status >= 500;
@@ -182,6 +188,7 @@ export function useSync(getValidToken, { onSegmentsChanged } = {}) {
       // ── Phases 2 and 3: efforts, then segment details ───────────────
       let sawSegments = false;
       let lastRemaining = Infinity;
+      let lastPhase = null;
       let limitIndex = 0;
 
       for (;;) {
@@ -221,10 +228,16 @@ export function useSync(getValidToken, { onSegmentsChanged } = {}) {
         // Progress is "the queue got shorter", not "something was fetched": a
         // batch of segments Strava refuses to serve counts as progress too.
         // Without this check a stuck queue becomes a tight request loop.
-        if (result.remaining >= lastRemaining) {
-          throw new Error(`Sync stalled in phase ${result.phase} at ${result.remaining} remaining`);
+        //
+        // It is measured on the running phase's own queue. The total is no use:
+        // every ride processed in the efforts phase reveals dozens of segments,
+        // so the total grows while the sync is doing exactly what it should.
+        const own = phaseQueue(result);
+        if (result.phase === lastPhase && own >= lastRemaining) {
+          throw new Error(`Sync stalled in phase ${result.phase} at ${own} remaining`);
         }
-        lastRemaining = result.remaining;
+        lastPhase = result.phase;
+        lastRemaining = own;
       }
 
       setPhase(null);

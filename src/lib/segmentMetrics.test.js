@@ -132,6 +132,11 @@ describe('ranking', () => {
     expect(order[0]).toBe(easy);
   });
 
+  it('proximity mode only admits segments with a time of your own', () => {
+    expect(SORT_MODES.proximity.requires(noPb)).toBe(false);
+    expect(SORT_MODES.proximity.requires(hard)).toBe(true);
+  });
+
   it('sorts segments without a PB to the end in proximity mode', () => {
     const order = [noPb, hard, easy].sort((a, b) => compareByMode(a, b, 'proximity'));
     expect(order[order.length - 1]).toBe(noPb);
